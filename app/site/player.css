@@ -1,0 +1,246 @@
+/* The site player's stylesheet: SoulWindow, the transport shared with the studio, the loading screen, then the player's own rules. */
+@import 'soulwindow/css';
+@import 'soulwindow/css/pro/daw.css';
+@import '../src/ui/styles/controls.css';
+@import '../src/ui/styles/loader.css';
+
+@layer app {
+  /* the page toggles many controls with the `hidden` attribute; their own display rules must not undo it (as .sw-hidden) */
+  [hidden] {
+    display: none !important;
+  }
+
+  /* ---- menu bar: links that look like the menu buttons; the Theme menu at the right edge opens leftwards */
+  a.daw-brand,
+  a.daw-menu-btn {
+    display: inline-flex;
+    align-items: center;
+    color: var(--sys-control-text);
+    text-decoration: none;
+  }
+
+  /* ---- monitor: the group box title carries output size, fps and frame time */
+  .pl-monitor {
+    flex: 1 1 auto;
+    min-height: 160px;
+    display: flex;
+    margin: 12px 6px 6px;
+  }
+  .pl-res {
+    color: var(--sys-border-focus);
+  }
+  .pl-fps {
+    color: var(--sw-ok);
+  }
+
+  /* ---- the frame: picture on top, transport underneath. Fullscreen takes the frame (styles/controls.css) */
+  .pl-frame {
+    flex: 1 1 auto;
+    min-width: 0;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    background: var(--sys-control-bg);
+  }
+  .pl-view {
+    position: relative;
+    flex: 1 1 auto;
+    min-height: 0;
+    background: black;
+    container-type: size;
+  }
+  .pl-view canvas {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    object-fit: contain;
+    display: block;
+  }
+  .pl-cc {
+    font: 700 var(--font-sm) var(--sw-font-mono);
+    padding: 0 6px;
+  }
+
+  /* ---- subtitles: picture content, not chrome, so a literal look of their own: a line over the foot of the picture,
+     the word that is sung now lit */
+  .pl-subs {
+    position: absolute;
+    left: 50%;
+    bottom: 5cqh;
+    transform: translateX(-50%);
+    max-width: 90%;
+    text-align: center;
+    pointer-events: none;
+    isolation: isolate;
+    padding: 0.25em 0.7em;
+    background: rgba(0, 0, 0, 0.62);
+    font: 600 clamp(13px, 3.6cqh, 52px) / 1.35 'Yu Gothic', 'Hiragino Sans', 'Noto Sans JP', 'Segoe UI', system-ui, sans-serif;
+    color: #fff;
+  }
+  .pl-subs .tk {
+    color: rgba(255, 255, 255, 0.5);
+  }
+  .pl-subs .tk.s2 {
+    color: #fff;
+  }
+  .pl-subs .tk.s1 {
+    color: #ffd84a;
+  }
+  /* a project's own look (`subtitles` in projects/<id>/video/player.ts): its face and size, an outline, a solid strip behind each
+     token that has started; a token to come keeps its place but does not show, so the line builds up as it is sung. The strip is
+     a pseudo-element under the line (z-index -1 inside the isolated .pl-subs, a local order, not a page layer): the strip of one
+     token never covers the glyphs of the token before it */
+  .pl-subs.styled {
+    bottom: var(--sub-bottom);
+    padding: 0;
+    background: none;
+    max-width: 94%;
+    font: var(--sub-size) / var(--sub-row) var(--sub-family);
+    text-transform: var(--sub-case);
+    color: var(--sub-ink);
+    -webkit-font-smoothing: none;
+  }
+  .pl-subs.styled .tk {
+    position: relative;
+    color: var(--sub-ink);
+    white-space: pre-wrap;
+    text-shadow:
+      var(--sub-edge-w) 0 var(--sub-edge),
+      calc(-1 * var(--sub-edge-w)) 0 var(--sub-edge),
+      0 var(--sub-edge-w) var(--sub-edge),
+      0 calc(-1 * var(--sub-edge-w)) var(--sub-edge),
+      var(--sub-edge-w) var(--sub-edge-w) var(--sub-edge),
+      calc(-1 * var(--sub-edge-w)) calc(-1 * var(--sub-edge-w)) var(--sub-edge),
+      var(--sub-edge-w) calc(-1 * var(--sub-edge-w)) var(--sub-edge),
+      calc(-1 * var(--sub-edge-w)) var(--sub-edge-w) var(--sub-edge);
+  }
+  .pl-subs.styled .tk::before {
+    content: '';
+    position: absolute;
+    inset: 0 calc(-1 * var(--sub-pad));
+    background: var(--sub-back);
+    z-index: -1;
+  }
+  .pl-subs.styled .tk.s0 {
+    visibility: hidden;
+  }
+  .pl-subs.styled .tk.s1,
+  .pl-subs.styled .tk.s2 {
+    color: var(--sub-ink);
+  }
+
+  /* ---- start dialog: a SoulWindow dialog (.ds-modal-window) over the picture */
+  .pl-dialog-wrap {
+    position: absolute;
+    inset: 0;
+    display: grid;
+    place-items: center;
+    background: var(--sw-backdrop);
+    padding: 12px;
+  }
+  .pl-dialog {
+    width: min(480px, 100%);
+    overflow-y: auto;
+  }
+  /* In a short window the pictures (cover and card pictures) give up height, cropped by object-fit, so the
+     text and the loading screen keep theirs. Only a window too short for those scrolls, as one dialog. */
+  .pl-cover {
+    display: block;
+    width: 100%;
+    aspect-ratio: 16 / 9;
+    min-height: 0;
+    object-fit: cover;
+    background: black;
+    border-bottom: 1px solid var(--sys-border-dark);
+    flex: 0 1 auto;
+  }
+  .pl-dialog-body {
+    flex: 0 1 auto;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    overflow: visible;
+  }
+  :where(.pl-dialog-body > *) {
+    flex: none;
+  }
+  .pl-dialog.loading .pl-cover {
+    display: none;
+  }
+  .pl-dialog-body {
+    padding: 12px 14px 4px;
+  }
+  .pl-dialog-body p {
+    margin: 0 0 10px;
+  }
+  .pl-videos {
+    display: flex;
+    flex: 0 1 auto;
+    min-height: 0;
+    gap: 8px;
+    margin: 0 0 10px;
+  }
+  .pl-card {
+    flex: 1 1 0;
+    min-width: 0;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    padding: 4px;
+    color: var(--sys-text-muted);
+    text-decoration: none;
+    border: 1px solid var(--sys-border-dark);
+    background: var(--sys-button-bg);
+    font: var(--font-sm) var(--sw-font-mono);
+  }
+  .pl-card:hover {
+    border-color: var(--sys-border-focus);
+    color: var(--sys-control-text);
+  }
+  .pl-card.current {
+    border-color: var(--sys-highlight-bg);
+    color: var(--sys-control-text);
+  }
+  .pl-card img,
+  .pl-card-blank {
+    display: block;
+    flex: 0 1 auto;
+    width: 100%;
+    min-height: 0;
+    aspect-ratio: 16 / 9;
+    object-fit: cover;
+    background: black;
+  }
+  .pl-status {
+    min-height: 1.3em;
+    color: var(--sys-text-muted);
+    font: var(--font-sm) var(--sw-font-mono);
+  }
+  .pl-status.error {
+    color: var(--sw-err);
+  }
+
+  /* no video chosen yet: only the cards, no transport */
+  .pl-frame.choose .pl-controls,
+  .pl-frame.choose .pl-status {
+    display: none;
+  }
+  .pl-frame.choose .pl-dialog {
+    width: min(760px, 100%);
+  }
+  .pl-frame.choose .pl-dialog-body {
+    padding-bottom: 12px;
+  }
+
+  @media (max-width: 720px) {
+    #chip-section,
+    .pl-field span {
+      display: none;
+    }
+    .pl-vol {
+      width: 56px;
+    }
+  }
+}

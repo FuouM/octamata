@@ -1,0 +1,7 @@
+project_code: octamata
+song_name: Octamata V3.8
+grid: fixed
+nearest_bpm: 192
+first_downbeat_s: 0
+files:
+  song: octamata_bgm.wav

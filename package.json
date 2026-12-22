@@ -1,0 +1,29 @@
+{
+  "name": "pve",
+  "private": true,
+  "type": "module",
+  "workspaces": ["packages/*", "app"],
+  "scripts": {
+    "typecheck": "tsc -p packages/engine && tsc -p packages/aviutl && tsc -p packages/core && tsc -p packages/characters && tsc -p packages/cli && tsc -p app && tsc -p app/tsconfig.scripts.json && tsc -p .",
+    "pve": "bun packages/cli/src/main.ts",
+    "golden": "bun packages/cli/src/main.ts golden",
+    "determinism": "bun packages/cli/src/main.ts determinism",
+    "bench": "bun packages/cli/src/main.ts bench -p pdoom_original --record",
+    "verify-export": "bun packages/cli/src/main.ts verify-export",
+    "test": "bun test",
+    "site:data": "bun app/scripts/site-data.ts",
+    "site:publish-files": "bun tools/publish-files.mjs",
+    "site:build": "bun run --cwd app site:build",
+    "site:preview": "bun run --cwd app site:preview"
+  },
+  "dependencies": {
+    "@pve/characters": "workspace:*",
+    "@pve/engine": "workspace:*",
+    "three": "^0.186.0"
+  },
+  "devDependencies": {
+    "@types/bun": "latest",
+    "@types/three": "^0.186.0",
+    "typescript": "^7.0.2"
+  }
+}

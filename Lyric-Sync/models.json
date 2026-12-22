@@ -1,0 +1,88 @@
+{
+  "repo": "FuouM/Lyric-Sync",
+  "tag": "models-v2",
+  "files": [
+    {
+      "path": "packages/beatsync/models/beat_this.onnx",
+      "asset": "beatsync.beat_this.onnx",
+      "sha256": "6b9fd8ff0ab7110a92db52b83f7f4b4dfbe559bf5cdae9f7129e63f1d3177e82",
+      "size": 82539090
+    },
+    {
+      "path": "packages/lyricsync/models/boundary/frames.encoder.onnx",
+      "asset": "lyricsync.boundary.frames.encoder.onnx",
+      "sha256": "709a7651c0112b254720231eb5b48829fdeb7beb7bd68ea557610e77d0551f3e",
+      "size": 112928240
+    },
+    {
+      "path": "packages/lyricsync/models/boundary/frames.recurrent.onnx",
+      "asset": "lyricsync.boundary.frames.recurrent.onnx",
+      "sha256": "ac1ed795afe5d00cefa6cd5b714b859569faa8c7d21903e730bdef55f871df67",
+      "size": 3997009
+    },
+    {
+      "path": "packages/lyricsync/models/boundary/queries.onnx",
+      "asset": "lyricsync.boundary.queries.onnx",
+      "sha256": "17bc238b8b0d6f487e02fd1941f547c666d66f49141e03c46276a2e6b22c5cef",
+      "size": 356270
+    },
+    {
+      "path": "packages/lyricsync/models/harmof0/harmof0_e2e.onnx",
+      "asset": "lyricsync.harmof0.harmof0_e2e.onnx",
+      "sha256": "fe5fa5a041c9b875daf475157946cd365606e6c4bee2baecf81ae70826be0412",
+      "size": 5756601
+    },
+    {
+      "path": "packages/lyricsync/models/hubert-base/model.onnx",
+      "asset": "lyricsync.hubert-base.model.onnx",
+      "sha256": "86421be7ad422349bc2645d886893a52f73885d2daf6403ac00091daa0477553",
+      "size": 208323554
+    },
+    {
+      "path": "packages/lyricsync/models/hubert-combined/model.onnx",
+      "asset": "lyricsync.hubert-combined.model.onnx",
+      "sha256": "ca9713fbee41bb2140b546ad73ae7d8eed3b85168b53eda0dce09eb15f7b049c",
+      "size": 203268218
+    },
+    {
+      "path": "packages/lyricsync/models/rmvpe/rmvpe.encoder.onnx",
+      "asset": "lyricsync.rmvpe.rmvpe.encoder.onnx",
+      "sha256": "64be0637238b71acb4cbc4c2029159480348a8bd38efba5b128dfef98f760000",
+      "size": 178697800
+    },
+    {
+      "path": "packages/lyricsync/models/rmvpe/rmvpe.recurrent.onnx",
+      "asset": "lyricsync.rmvpe.rmvpe.recurrent.onnx",
+      "sha256": "9f5e657ddec1fa59b46f3de694a3635c1df9390c002a5f2877ae345912c9a250",
+      "size": 2351007
+    },
+    {
+      "path": "packages/lyricsync/models/swift-f0/swift_f0.onnx",
+      "asset": "lyricsync.swift-f0.swift_f0.onnx",
+      "sha256": "6385e8c2ebc3872e82c9ff5946228de44cd3be77a750ea53698b7dbfe94b0a22",
+      "size": 135090
+    },
+    {
+      "path": "packages/lyricsync/models/mecari/mecari_wasm_wrapper.cjs",
+      "asset": "lyricsync.mecari.mecari_wasm_wrapper.cjs",
+      "sha256": "fbe89a8e06d1f5d9e489d2cc743d406f877d68fb1ed5dcecf58fca666ed03bc9",
+      "size": 122851,
+      "optional": true
+    },
+    {
+      "path": "packages/lyricsync/models/mecari/mecari_wasm_wrapper.wasm",
+      "asset": "lyricsync.mecari.mecari_wasm_wrapper.wasm",
+      "sha256": "22825d33739ccd8ba2867597f693bc5cee14c9f42ec29c9b1d7287e093bef61c",
+      "size": 3898477,
+      "optional": true
+    },
+    {
+      "path": "packages/lyricsync/models/mecari/mecari_prons.bin.xz",
+      "asset": "lyricsync.mecari.mecari_prons.bin.xz",
+      "sha256": "c013b553e07ad08162434b6b8ae463d26247989891f819c89e9ad13f37e5bad5",
+      "size": 15010172,
+      "url": "https://github.com/google/mecari/releases/download/models-20261212/mecari_prons.bin.xz",
+      "optional": true
+    }
+  ]
+}

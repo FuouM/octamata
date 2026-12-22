@@ -1,0 +1,8 @@
+[VVMV] Octamata (GPT-6.3 Astra)
+
+Song: 2gou - Shibamata - 柴又
+Source code: https://github.com/MisterMeanGreen/octamata
+Play it in your browser: https://mistermeangreen.github.io/octamata/?project=octamata
+PAE project and audio render: https://mistermeangreen.github.io/octamata/pae/
+
+Visuals made with GPT-6.3 Astra

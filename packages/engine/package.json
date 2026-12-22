@@ -1,0 +1,18 @@
+{
+  "name": "@pve/engine",
+  "private": true,
+  "type": "module",
+  "exports": {
+    "./*": "./src/*.ts"
+  },
+  "dependencies": {
+    "@dimforge/rapier3d-deterministic-compat": "0.21",
+    "opentype.js": "^2.0.0",
+    "swfkit": "github:FuouM/swfkit#ccf051d8c1998b6f6b227ac12a2234278469b57b",
+    "three": "^0.186.0"
+  },
+  "devDependencies": {
+    "@types/opentype.js": "^1.3.10",
+    "@types/three": "^0.186.0"
+  }
+}

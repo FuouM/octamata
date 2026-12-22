@@ -1,0 +1,174 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<title>pve studio</title>
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<link rel="icon" href="data:," />
+<link rel="stylesheet" href="/src/ui/styles/nle.css" />
+</head>
+<body>
+<div class="daw-app nle-app" id="app">
+  <header class="daw-menubar">
+    <span class="daw-brand">PVE <span class="nle-brand-badge">STUDIO</span></span>
+    <button class="daw-menu-btn" id="menu-loop">Loop Clip (L)</button>
+    <button class="daw-menu-btn" id="menu-follow" aria-pressed="true">Follow (F)</button>
+    <div class="daw-menubar-right" id="menu-right">
+      <button class="daw-menu-btn" id="menu-graph" title="Toggle Frametime / FPS Graph (G)" aria-pressed="false">Graph (G)</button>
+      <button class="daw-menu-btn" id="menu-fullscreen" title="Toggle Fullscreen Preview (F11)" aria-pressed="false">Fullscreen (F11)</button>
+      <button class="daw-menu-btn" id="menu-chat" title="Toggle Agent Chat Rooms (C)" aria-pressed="false">Chat (C)</button>
+      <button class="daw-menu-btn" id="menu-notes" aria-pressed="true">Notes (N)</button>
+    </div>
+  </header>
+
+  <div class="group-box nle-stage-dock">
+    <div class="group-box-title">
+      <span>Program Monitor</span>
+      <strong class="nle-accent">[16:9 · 1080p]</strong>
+      <span class="nle-title-sep">·</span>
+      <span class="nle-fps" id="monitor-fps" data-tone="ok" title="Toggle Frametime / FPS Graph (G)">60.0 FPS</span>
+      <span class="nle-title-sep">·</span>
+      <span class="nle-fps-ms" id="monitor-ms" title="Toggle Frametime / FPS Graph (G)">16.6 ms</span>
+    </div>
+    <div class="nle-stage-row">
+      <main class="nle-stage" id="stage">
+        <div class="nle-canvas-frame" id="canvas-frame">
+          <canvas id="c"></canvas>
+          <!-- loading screen, filled by ui/loader.ts. The fullscreen controls are added by ui/fs-controls.ts. -->
+          <div class="nle-monitor-loading" id="monitor-loading"></div>
+          <div class="nle-snippet-overlay sw-hidden" id="snippet-overlay">
+            <div class="nle-snippet-marquee sw-hidden" id="snippet-marquee"></div>
+            <div class="nle-snippet-hint">Select region: Drag rectangle over frame · Press Escape to cancel</div>
+          </div>
+        </div>
+      </main>
+      <aside class="nle-side-pane nle-perf-pane sw-hidden" id="perf-pane">
+        <div class="nle-pane-header">
+          <div class="nle-pane-title">
+            <span>PERFORMANCE</span>
+            <button class="win-button ds-btn-xs" id="perf-graph-mode" title="Click to toggle Frametime / FPS mode">ms</button>
+          </div>
+          <div class="nle-pane-title">
+            <span class="daw-chip daw-chip--ok" id="perf-graph-fps">60.0 FPS</span>
+            <span class="daw-chip" id="perf-graph-cpu">16.6 ms</span>
+            <button class="win-button ds-btn-icon-sm" id="perf-graph-close" title="Close Performance Pane (G)" aria-label="Close">✕</button>
+          </div>
+        </div>
+        <div class="nle-perf-canvas-wrap">
+          <canvas id="perf-graph-canvas"></canvas>
+        </div>
+        <div class="nle-perf-stats-grid" id="perf-stats-grid">
+          <div class="nle-perf-stat-row">
+            <span class="nle-perf-stat-label">CPU Render</span>
+            <span class="nle-perf-stat-val" id="perf-val-cpu">16.6 ms</span>
+          </div>
+          <div class="nle-perf-stat-row">
+            <span class="nle-perf-stat-label">Rolling Avg</span>
+            <span class="nle-perf-stat-val" id="perf-val-avg">16.6 ms</span>
+          </div>
+          <div class="nle-perf-stat-row">
+            <span class="nle-perf-stat-label">Peak Max</span>
+            <span class="nle-perf-stat-val" id="perf-val-peak">16.6 ms</span>
+          </div>
+          <div class="nle-perf-stat-row" title="GPU time of the WebGL work of a frame (median of 60 frames). Canvas2D raster in the GPU process is not in it.">
+            <span class="nle-perf-stat-label">WebGL GPU</span>
+            <span class="nle-perf-stat-val" id="perf-val-gpu">n/a</span>
+          </div>
+          <div class="nle-perf-stat-row" title="Frame interval minus the JS render (medians of 60 frames): time the page waits for the GPU process, the compositor, layout, UI and GC.">
+            <span class="nle-perf-stat-label">Outside JS</span>
+            <span class="nle-perf-stat-val" id="perf-val-wait">0.0 ms</span>
+          </div>
+          <div class="nle-perf-stat-row">
+            <span class="nle-perf-stat-label">Target Budget</span>
+            <span class="nle-perf-stat-val">33.3 ms (30fps)</span>
+          </div>
+          <div class="nle-perf-stat-row">
+            <span class="nle-perf-stat-label">Slow (>33ms)</span>
+            <span class="nle-perf-stat-val" id="perf-val-slow">0</span>
+          </div>
+          <button class="win-button ds-btn-xs" id="perf-profile-btn" title="Sample the page's JS for 5 s while it plays, show the costs and save the report to projects/&lt;id&gt;/out/perf/">Profile 5 s</button>
+        </div>
+        <div class="nle-perf-profile" id="perf-profile"></div>
+        <div class="nle-pane-footer" id="perf-graph-footer">
+          <span>180 frames · ~3.0s window</span>
+          <span class="nle-perf-status" id="perf-status-tag" data-tone="ok">● REAL-TIME</span>
+        </div>
+      </aside>
+      <aside class="nle-side-pane nle-notes-pane" id="notes-pane">
+        <div class="nle-pane-header">
+          <div class="nle-pane-title">
+            <span>NOTES</span>
+            <span class="daw-chip daw-chip--accent" id="notes-hash-badge">#init</span>
+            <span class="daw-chip daw-chip--ok" id="notes-save-chip">● SAVED</span>
+          </div>
+          <button class="win-button ds-btn-icon-sm" id="btn-note-close" title="Close Notes (N)" aria-label="Close">✕</button>
+        </div>
+        <div class="nle-notes-bar">
+          <select class="input-field ds-select nle-notes-select" id="notes-select"></select>
+          <button class="win-button ds-btn-xs" id="btn-note-new" title="New Note with random hash">+ New</button>
+          <button class="win-button ds-btn-xs daw-btn-err" id="btn-note-delete" title="Delete Active Note">Del</button>
+        </div>
+        <div class="nle-notes-bar nle-notes-tools">
+          <button class="win-button ds-btn-xs" id="btn-note-undo" title="Undo (Ctrl+Z)" disabled>Undo</button>
+          <button class="win-button ds-btn-xs" id="btn-note-redo" title="Redo (Ctrl+Y)" disabled>Redo</button>
+          <button class="win-button ds-btn-xs" id="btn-note-snippet" title="Select frame region and insert note (S)">Region (S)</button>
+          <button class="win-button ds-btn-xs" id="btn-note-time" title="Insert current timecode block">Time</button>
+        </div>
+        <div class="daw-cm-host nle-notes-body" id="notes-editor-container"></div>
+        <div class="nle-pane-footer">
+          <span class="nle-notes-path" id="notes-file-path">projects/.../video/notes/</span>
+          <span id="notes-stats">0L · 0W · 0C</span>
+        </div>
+      </aside>
+      <aside class="nle-side-pane nle-chat-pane sw-hidden" id="chat-pane">
+        <div class="nle-pane-header">
+          <div class="nle-pane-title">
+            <span>CHAT</span>
+            <select class="input-field ds-select nle-chat-room" id="chat-room" title="Room"></select>
+            <span class="daw-chip" id="chat-count">0 msg</span>
+          </div>
+          <button class="win-button ds-btn-icon-sm" id="chat-close" title="Close Chat (C)" aria-label="Close">✕</button>
+        </div>
+        <div class="nle-chat-list" id="chat-list"></div>
+        <div class="nle-pane-footer">
+          <span class="nle-notes-path" id="chat-path">projects/.../out/chat/</span>
+          <span>read-only</span>
+        </div>
+      </aside>
+    </div>
+  </div>
+
+  <div id="transport-container"></div>
+
+  <div class="group-box nle-timeline-dock" id="timeline-dock">
+    <div class="group-box-title">
+      <span>Timeline</span>
+      <strong class="nle-warn" id="tl-title-info">[30 fps · 200 BPM]</strong>
+      <button class="win-button ds-btn-xs nle-metro-btn" id="btn-metronome" title="Toggle Metronome click (M)" aria-pressed="false">
+        <svg width="10" height="10" viewBox="0 0 16 16" fill="currentColor"><path d="M7 1a1 1 0 0 1 2 0v1.077l3.87 11.61A1 1 0 0 1 11.92 15H4.08a1 1 0 0 1-.95-1.313L7 2.077V1zm1 3.123L5.374 13h5.252L8 4.123zM8 7a1 1 0 0 1 1 1v2a1 1 0 1 1-2 0V8a1 1 0 0 1 1-1z"/></svg>
+        <span>METRO</span>
+        <span class="daw-beat-dot" id="metro-beat-dot"></span>
+      </button>
+    </div>
+    <div class="nle-timeline-body">
+      <div class="nle-track-headers">
+        <div class="nle-track-header nle-track-header--ruler"><span>RULER</span><span class="nle-track-tag">BARS</span></div>
+        <div class="nle-track-header nle-track-header--clips"><span>CLIPS</span><span class="nle-track-tag">VIDEO</span></div>
+        <div class="nle-track-header nle-track-header--over"><span>OVER</span><span class="nle-track-tag">TRANS</span></div>
+        <div class="nle-track-header nle-track-header--sections"><span>SECTIONS</span><span class="nle-track-tag">EDL</span></div>
+        <div class="nle-track-header nle-track-header--lyrics"><span>LYRICS</span><span class="nle-track-tag">SYNC</span></div>
+        <div class="nle-track-header nle-track-header--wave"><span>AUDIO</span><span class="nle-track-tag">RMS</span></div>
+        <div class="nle-track-header nle-track-header--overview"><span>MAP</span><span class="nle-track-tag">100%</span></div>
+      </div>
+      <div class="nle-timeline-viewport" id="timeline-viewport">
+        <canvas id="timeline-canvas"></canvas>
+      </div>
+    </div>
+  </div>
+
+  <pre class="nle-err-strip" id="errs"></pre>
+</div>
+
+<script type="module" src="/src/boot.ts"></script>
+</body>
+</html>

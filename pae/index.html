@@ -1,0 +1,40 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Octamata · Shibamata Live</title>
+<style>body{background:#10121c;color:#fff6da;font:18px/1.55 system-ui;margin:10vh auto;padding:0 6vw;max-width:640px}h1{font-size:clamp(32px,7vw,62px);line-height:1.05;margin:1rem 0}small,a{color:#ffcd59}button{border:0;background:#ffd464;border-radius:6px;padding:14px 20px;font:inherit;font-weight:650;cursor:pointer}button:disabled{opacity:.7}audio{width:100%}</style>
+<small>OCTAMATA &nbsp; / &nbsp; AUDIO PROJECT</small>
+<h1>Shibamata Live</h1>
+<p>Open the ZIP directly in Probable Audio Editor. The download includes the session and 28 WAV files.</p>
+<button id="get">Download PAE project · 57 MB</button>
+<p id="status" role="status"></p>
+<h2>Live render</h2>
+<audio controls preload="none" src="Shibamata_Live.wav"></audio>
+<p><a download href="Shibamata_Live.wav">Download WAV</a> · 24-bit stereo · 44.1 kHz · 22.5 seconds</p>
+<a href="../?project=octamata">Play Octamata</a> &nbsp; <a href="https://github.com/MisterMeanGreen/octamata/tree/main/pae">Project files</a>
+<script type="module">
+const button=document.querySelector('#get'), status=document.querySelector('#status');
+const bytes=s=>Uint8Array.from(atob(s),c=>c.charCodeAt(0));
+async function read(path){
+ const r=await fetch(path);
+ if(!r.ok)throw Error(path);
+ return r;
+}
+button.onclick=async()=>{
+ button.disabled=true;
+ try{
+  status.textContent='Preparing download…';
+  const m=await (await read('layout.json')).json(), parts=[];
+  for(const [name,header] of m.files){
+   status.textContent='Loading file '+(1+parts.length/2)+' of '+m.files.length;
+   parts.push(bytes(header),await (await read('Shibamata_Live/'+name)).arrayBuffer());
+  }
+  const zip=new Blob([...parts,bytes(m.tail)],{type:'application/zip'});
+  const digest=await crypto.subtle.digest('SHA-256',await zip.arrayBuffer());
+  if(Array.from(new Uint8Array(digest),x=>x.toString(16).padStart(2,'0')).join('')!==m.sha256)throw Error('checksum');
+  const link=document.createElement('a');
+  link.download='Shibamata_Live.pae.zip';link.href=URL.createObjectURL(zip);
+  link.textContent='Save verified ZIP';status.replaceChildren(link);link.click();
+  setTimeout(()=>{URL.revokeObjectURL(link.href);link.remove()},120000);
+ }catch(e){status.textContent='Download failed. Please retry or use the project files below.'}
+ finally{button.disabled=false}
+};
+</script></html>

@@ -1,0 +1,6 @@
+{
+  "extends": "./tsconfig.base.json",
+  "compilerOptions": { "types": ["bun"], "customConditions": ["bun"] },
+  "include": ["tests", "packages/engine/test", "projects/*/video/*.ts", "projects/*/video/pose/*.ts", "projects/*/video/hb/*.ts"],
+  "exclude": ["projects/_*"]
+}

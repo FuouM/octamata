@@ -1,0 +1,31 @@
+{
+  "v": 2,
+  "title": "Octamata V3.8",
+  "fps": 60,
+  "size": [
+    1920,
+    1080
+  ],
+  "markers": {
+    "S": {
+      "at": "bar:2"
+    },
+    "E": {
+      "at": "bar:18"
+    },
+    "count": {
+      "at": "bar:14"
+    },
+    "last": {
+      "at": "bar:17"
+    }
+  },
+  "clips": [
+    {
+      "id": "ensemble",
+      "at": 0,
+      "scene": "relay",
+      "brief": "Live track arrangement, snare and gon in unison, shaker rise, eight edges."
+    }
+  ]
+}

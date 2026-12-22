@@ -1,0 +1,80 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<title>pve swf movies</title>
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<link rel="icon" href="data:," />
+<link rel="stylesheet" href="/src/ui/styles/swf.css" />
+</head>
+<body>
+<div class="daw-app">
+  <header class="daw-menubar">
+    <span class="daw-brand"><span>PVE</span> <span class="daw-chip daw-chip--accent">SWF</span></span>
+    <span class="daw-menu-btn sw-muted" id="count"></span>
+    <div class="daw-menubar-right">
+      <label class="pl-field">Renderer
+        <select class="pl-select" id="renderer">
+          <option value="gpu">GPU</option>
+          <option value="2d">Canvas2D</option>
+        </select>
+      </label>
+      <label class="pl-field">View
+        <select class="pl-select" id="view" title="Flash Player frames come from pve swf oracle (F toggles pve / Flash Player)">
+          <option value="pve">pve</option>
+          <option value="split">Side by side</option>
+          <option value="flash">Flash Player</option>
+        </select>
+      </label>
+      <label class="pl-field"><input type="checkbox" id="auto-next" /> Play next at end</label>
+    </div>
+  </header>
+
+  <div class="swf-body">
+    <div class="group-box swf-list-box">
+      <div class="group-box-title"><span>Movies</span></div>
+      <input class="swf-filter" id="filter" type="search" placeholder="Filter (name, project, video, held, silent, warn)" />
+      <ul class="swf-list" id="list"></ul>
+    </div>
+
+    <div class="swf-main">
+      <div class="group-box swf-monitor">
+        <div class="group-box-title">
+          <span id="title">No movie</span>
+          <span class="pl-muted">&middot;</span>
+          <span class="pl-fps" id="mon-fps"></span>
+          <span class="pl-muted">&middot;</span>
+          <span class="pl-muted" id="mon-ms"></span>
+        </div>
+        <div class="swf-frame">
+          <div class="swf-view">
+            <canvas id="c-gpu" width="1920" height="1080"></canvas>
+            <canvas id="c-2d" width="1920" height="1080" hidden></canvas>
+            <canvas id="c-oracle" width="1920" height="1080" hidden></canvas>
+            <div class="swf-status" id="status" hidden></div>
+          </div>
+          <!-- the seek bar (#seek) is built by gallery.ts (SoulWindow seekBar) as the first child -->
+          <div class="pl-controls" id="controls">
+            <div class="daw-transport pl-bar">
+              <div class="daw-transport-group">
+                <button class="daw-tbtn" id="btn-prev" title="Previous movie (Up)" aria-label="Previous movie"></button>
+                <button class="daw-tbtn" id="btn-play" title="Play / pause (Space)" aria-label="Play"></button>
+                <button class="daw-tbtn" id="btn-next" title="Next movie (Down)" aria-label="Next movie"></button>
+              </div>
+              <span class="pl-time" id="time">0:00 / 0:00</span>
+              <span class="pl-time pl-muted" id="frame"></span>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="group-box swf-info-box">
+        <div class="group-box-title"><span>Movie</span></div>
+        <dl class="swf-info" id="info"></dl>
+      </div>
+    </div>
+  </div>
+</div>
+<script type="module" src="/src/swf/gallery.ts"></script>
+</body>
+</html>

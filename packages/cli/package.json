@@ -1,0 +1,14 @@
+{
+  "name": "@pve/cli",
+  "private": true,
+  "type": "module",
+  "bin": { "pve": "./src/main.ts" },
+  "dependencies": {
+    "@pve/aviutl": "workspace:*",
+    "@pve/core": "workspace:*",
+    "@pve/engine": "workspace:*",
+    "lyricsync": "link:lyricsync",
+    "playwright-core": "^1.63.0",
+    "swfkit": "github:FuouM/swfkit#ccf051d8c1998b6f6b227ac12a2234278469b57b"
+  }
+}
