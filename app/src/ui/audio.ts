@@ -144,11 +144,14 @@ export class StudioAudioEngine {
       return t;
     }
 
-    if (this.fallbackSeeking) {
+    // A seek before metadata loads may never emit seeked on mobile.
+    // Once the element advances, use its clock, including after a loop.
+    if (this.fallbackSeeking && this.fallbackAudio.seeking) {
       return this.currentT;
     }
 
     if (!this.fallbackAudio.paused) {
+      this.fallbackSeeking = false;
       return this.fallbackAudio.currentTime;
     }
 

@@ -514,6 +514,10 @@ async function main() {
   const timeNow = $('time-now'), sectionEl = $('section'), monFps = $('mon-fps'), monMs = $('mon-ms'), stat = $('stat');
   let lastDrawn = -1, shownPlaying: boolean | null = null, renderMs = 0, frameMs = 16.7, lastStats = 0;
   let revision=-1, nextDraw=0, lastPaint=0, cost=0;
+  canvas.addEventListener('webglcontextrestored',()=>{dirty=true;nextDraw=0});
+  document.addEventListener('visibilitychange',()=>{
+    if(!document.hidden){dirty=true;nextDraw=0;lastPaint=0}
+  });
   const tick = (now: number) => {
     if (audio.playing) {
       t = audio.currentTime;
@@ -529,7 +533,7 @@ async function main() {
     const playing=audio.playing;
     const cap=t+.25>=stream.until ? 24 : 60;
     const fps=Math.min(cap,cost>50?15:cost>32?24:cost>19?30:60);
-    if (dirty || (playing ? now>=nextDraw-1 : t!==lastDrawn || revision!==stream.revision)) {
+    if (dirty || (playing ? now>=nextDraw-1 : t!==lastDrawn || (splash.hidden && revision!==stream.revision))) {
       const t0=performance.now();
       if (blur) engine.render(t, frameDt, true, blur, 0.5);
       else engine.render(t, 1 / 60);

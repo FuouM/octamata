@@ -55,6 +55,7 @@ function printFaces(book:Record<string,Sheet>) {
       const v=r*.27+g*.58+b*.15+dot*12;
       levels[k]=v<62?0:v<94?1:v<128?2:v<170?3:4;
     }
+    canvas.width=0;
     return {opacity,levels};
   });
   return inks.map(pal=>{
@@ -74,6 +75,7 @@ function printFaces(book:Record<string,Sheet>) {
       for(let j=0;j<12;j++) b.drawImage(canvas,12+5*Math.cos(j*Math.PI/6),12+5*Math.sin(j*Math.PI/6));
       b.globalCompositeOperation='source-in';b.fillStyle=pal[3]!;b.fillRect(0,0,376,416);
       b.globalCompositeOperation='source-over';b.drawImage(canvas,12,12);
+      canvas.width=0;
       return cut;
     });
   });
@@ -149,12 +151,20 @@ const plates = perRenderer(async ctx => {
     await loadClips((name,clip,a)=>{
       const s=book[name]!;
       if (clip.frames!==s.n) throw Error('Wrong frame count for '+name);
+      // Drop the replaced canvas immediately on memory-limited browsers.
+      for(const page of s.pages??[])if(page instanceof HTMLCanvasElement)page.width=0;
       s.cols=a.cols; s.rows=a.getFrame?1:Math.ceil(s.n/s.cols); s.pages=[a.canvas];
       // Native packs replace a single-frame preview with a tiled canvas.
       if(a.getFrame)s.getFrame=a.getFrame;
       else delete s.getFrame;
-      for(const key of cuts.keys())if(key.startsWith(name+'-'))cuts.delete(key);
-      if(poses.some(p=>p.key===name))faces=undefined;
+      for(const [key,piece] of cuts)if(key.startsWith(name+'-')){
+        piece.image.width=0;
+        cuts.delete(key);
+      }
+      if(faces && poses.some(p=>p.key===name)){
+        for(const palette of faces)for(const image of palette)image.width=0;
+        faces=undefined;
+      }
       s.dx=a.w/s.w; s.dy=a.h/s.h;
     });
   } else for (const [name,s] of Object.entries(book)) {
@@ -177,7 +187,7 @@ function oct(c:Ctx,w:number,h:number,k:number) {
   c.lineTo(x-k,y);c.lineTo(-x+k,y);c.lineTo(-x,y-k);c.lineTo(-x,-y+k);c.closePath();
 }
 export default class Relay extends Scene {
-  private layer = new Layer2D(W,H,Math.min(1,SCALE),{gpu:true});
+  private layer = new Layer2D(W,H,Math.min(1,SCALE),{gpu:!(useClips() && mobile())});
   private assets!:Awaited<ReturnType<typeof plates>>;
   override async init(){this.assets = await plates(this.ctx);}
   private note(tr:number,t:number): Hit | null {

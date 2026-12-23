@@ -263,12 +263,15 @@ export function scaleContext2D(c: CanvasRenderingContext2D, s: number) {
     return new DOMMatrix([m.a / s, m.b / s, m.c / s, m.d / s, m.e / s, m.f / s]);
   };
   for (const k of ['shadowBlur', 'shadowOffsetX', 'shadowOffsetY'] as const) {
-    const d = Object.getOwnPropertyDescriptor(proto, k)!;
+    const d = Object.getOwnPropertyDescriptor(proto, k);
+    if (!d?.get || !d.set) continue;
     Object.defineProperty(c, k, { configurable: true, get() { return d.get!.call(this) / s; }, set(v: number) { d.set!.call(this, v * s); } });
   }
-  const fd = Object.getOwnPropertyDescriptor(proto, 'filter')!;
+  // WebKit may omit the filter accessor. Never wrap a missing setter:
+  // Layer2D.clear resets filter on every frame, including unfiltered scenes.
+  const fd = Object.getOwnPropertyDescriptor(proto, 'filter');
   const px = (v: string, k: number) => v.replace(/(-?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?)px/gi, (_, n: string) => `${+n * k}px`);
-  Object.defineProperty(c, 'filter', { configurable: true, get() { return px(fd.get!.call(this), 1 / s); }, set(v: string) { fd.set!.call(this, px(String(v), s)); } });
+  if (fd?.get && fd.set) Object.defineProperty(c, 'filter', { configurable: true, get() { return px(fd.get!.call(this), 1 / s); }, set(v: string) { fd.set!.call(this, px(String(v), s)); } });
   setT.call(c, s, 0, 0, s, 0, 0);
   return c;
 }
