@@ -216,14 +216,7 @@ async function main() {
       splash.hidden = false;
     }
   };
-  let buffering=false, autoResume=false;
-  const notice=document.createElement('div');
-  notice.className='pl-buffer';
-  notice.hidden=true;
-  notice.setAttribute('role','status');
-  canvas.parentElement!.append(notice);
   const toggle = () => {
-    if(buffering){autoResume=!autoResume;return}
     if(audio.playing)audio.pause();
     else void play();
   };
@@ -519,7 +512,8 @@ async function main() {
 
   // ---------------------------------------------------------------- draw loop
   const timeNow = $('time-now'), sectionEl = $('section'), monFps = $('mon-fps'), monMs = $('mon-ms'), stat = $('stat');
-  let lastDrawn = -1, shownPlaying: boolean | null = null, renderMs = 0, frameMs = 16.7, lastFrame = performance.now(), lastStats = 0;
+  let lastDrawn = -1, shownPlaying: boolean | null = null, renderMs = 0, frameMs = 16.7, lastStats = 0;
+  let revision=-1, nextDraw=0, lastPaint=0, cost=0;
   const tick = (now: number) => {
     if (audio.playing) {
       t = audio.currentTime;
@@ -531,32 +525,26 @@ async function main() {
         dirty = true;
       }
     }
-    // The same gate covers normal playback, scrubbing, keyboard jumps and blur samples.
-    if(t+.08>=stream.until){
-      if(audio.playing){audio.pause();autoResume=true}
-      buffering=true;
-      notice.hidden=false;
-      const message=stream.error?'Clip failed to load. Reload to retry.':'Loading scene…';
-      if(notice.textContent!==message)notice.textContent=message;
-      requestAnimationFrame(tick);
-      return;
-    }
-    if(buffering){
-      buffering=false;
-      notice.hidden=true;
-      dirty=true;
-      if(autoResume){autoResume=false;void play()}
-    }
-    if (audio.playing || dirty || t !== lastDrawn) {
-      const t0 = performance.now();
+    // Audio owns the timeline. Skip overdue draws, never queue stale frames.
+    const playing=audio.playing;
+    const cap=t+.25>=stream.until ? 24 : 60;
+    const fps=Math.min(cap,cost>50?15:cost>32?24:cost>19?30:60);
+    if (dirty || (playing ? now>=nextDraw-1 : t!==lastDrawn || revision!==stream.revision)) {
+      const t0=performance.now();
       if (blur) engine.render(t, frameDt, true, blur, 0.5);
       else engine.render(t, 1 / 60);
-      renderMs = renderMs * 0.9 + (performance.now() - t0) * 0.1;
-      lastDrawn = t;
-      dirty = false;
+      const elapsed=performance.now()-t0;
+      cost=cost*.86+elapsed*.14;
+      renderMs=renderMs*.9+elapsed*.1;
+      if(playing && lastPaint)frameMs=frameMs*.9+(now-lastPaint)*.1;
+      lastPaint=playing?now:0;
+      nextDraw=Math.max(now,nextDraw)+1000/fps;
+      if(nextDraw>now+1000/fps+1)nextDraw=now+1000/fps;
+      revision=stream.revision;
+      lastDrawn=t;
+      dirty=false;
     }
-    frameMs = frameMs * 0.95 + (now - lastFrame) * 0.05;
-    lastFrame = now;
+    if(!playing){nextDraw=0;lastPaint=0}
 
     if (shownPlaying !== audio.playing) {
       shownPlaying = audio.playing;

@@ -143,12 +143,18 @@ const plates = perRenderer(async ctx => {
   };
   const [book,signs,{tracks,rise}]=await Promise.all([json('plates'),json('sign'),json('score')]) as
     [Record<string,Sheet>, Sign[], {tracks:Record<number,Cue[]>;rise:[number,number][]}];
+  const cuts=new Map<string,Piece>();
+  let faces:ReturnType<typeof printFaces>|undefined;
   if (useClips()) {
     await loadClips((name,clip,a)=>{
       const s=book[name]!;
       if (clip.frames!==s.n) throw Error('Wrong frame count for '+name);
       s.cols=a.cols; s.rows=a.getFrame?1:Math.ceil(s.n/s.cols); s.pages=[a.canvas];
+      // Native packs replace a single-frame preview with a tiled canvas.
       if(a.getFrame)s.getFrame=a.getFrame;
+      else delete s.getFrame;
+      for(const key of cuts.keys())if(key.startsWith(name+'-'))cuts.delete(key);
+      if(poses.some(p=>p.key===name))faces=undefined;
       s.dx=a.w/s.w; s.dy=a.h/s.h;
     });
   } else for (const [name,s] of Object.entries(book)) {
@@ -159,7 +165,7 @@ const plates = perRenderer(async ctx => {
     }));
     await ctx.slice();
   }
-  return { book, tracks, signs, rise, cuts:new Map<string,Piece>(), faces:printFaces(book) };
+  return { book, tracks, signs, rise, cuts, get faces(){return faces??=printFaces(book)} };
 });
 const beat = 60/192, bar = beat*4;
 const snap = (h:Hit, tau=.076) => Math.exp(-h.age/tau);

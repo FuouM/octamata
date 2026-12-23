@@ -2,22 +2,26 @@
 
 ## Live player
 
-The [playback manifest](live/index.json) lists the WebM files and the time by which each take must be ready. The player fetches up to four clips at once and decodes one at a time. The audio mix and cue positions are unchanged.
+The [live manifest](live/hd/index.json) maps each cue to its WebM and a frame in the [preview sheet](live/hd/preview.webp). Play can start with the previews. WebCodecs upgrades up to two clips at a time. The native decoder handles one at a time to limit memory use. Audio drives the clock while the player adapts its frame rate to rendering time. If a clip fails, the same cues continue to animate its preview.
 
-Mortdani’s 1920×1080 blue-screen footage supplies Jack’s lead. The key retains the cloudy sky of each original shot. The score still controls the flips, zooms, syllables and cutouts. On browsers with planar WebCodecs output, the player keeps the HD shots in I420 and draws only the selected exposure to a canvas. Other browsers use smaller frame sheets.
+Eight takes use the 1920×1080 Octagon source with the original sky and props. Frame numbers below are zero-based at 30000/1001 fps. The remaining five takes keep the original performance at the original clip size on WebCodecs browsers. Phones use smaller WebMs for the eight larger takes. The native VP9 fallback uses grouped frames.
 
-| Take | First source frame (zero-based) | Frames | Desktop | Phone |
+| Take | Start | Frames | Desktop | Phone |
 |---|---:|---:|---:|---:|
-| [Intro](live/intro.webm) | 431 | 42 | 1280×720 | 768×432 |
-| [Word](live/word.webm) | 171 | 25 | 1600×900 | 896×504 |
-| [Reply](live/reply.webm) | 1001 | 22 | 1600×900 | 896×504 |
-| [Line](live/line.webm) | 826 | 36 | 1600×900 | 896×504 |
+| Intro | 432 | 42 | 1280×720 | 768×432 |
+| Word | 172 | 25 | 1600×900 | 896×504 |
+| Reply | 1002 | 22 | 1600×900 | 896×504 |
+| Line | 827 | 36 | 1600×900 | 896×504 |
+| Kick | 943 | 12 | 640×360 | 384×216 |
+| Percussion | 962 | 9 | 768×432 | 448×252 |
+| Count | 1396 | 174 | 768×432 | 480×270 |
+| Take | 1283 | 51 | 960×540 | 640×360 |
 
-To regenerate the four pairs, run `python webm/lead.py path/to/bluescreen.mp4` from the repository root with FFmpeg installed. The supplied source runs at 30000/1001 fps. Its frames start one exposure earlier than the plate offsets. Both inputs share a 30,000 tick clock during compositing.
+Run `python webm/refresh.py path/to/Octagon1080p.mp4` with FFmpeg installed to rebuild all playback variants. The earlier blue-screen version remains available via `webm/lead.py` and the [legacy manifest](live/index.json).
 
 ### Native VP9 fallback
 
-If the browser cannot use WebCodecs for VP9, the live player reads [grouped WebMs](live/native). Each packet contains nine or sixteen source exposures in row order. The score selects individual cells and still composites the scene live. This trades a larger download for fewer seeks. Run `python webm/pack.py` after replacing any shot to refresh these files and the playback manifest.
+If the browser cannot use WebCodecs for VP9, the live player reads [grouped WebMs](live/hd/native). Each packet contains nine or sixteen source exposures in row order. The score selects individual cells and still composites the scene live. This trades a larger download for fewer seeks. Run `python webm/pack.py` after replacing any shot to refresh these files and the playback manifest.
 
 ## Original editing clips
 

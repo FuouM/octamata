@@ -4,13 +4,13 @@ import subprocess
 from pathlib import Path
 
 root = Path(__file__).resolve().parent / "clips"
-dest = root / "live/native"
+dest = root / "live/hd/native"
 dest.mkdir(exist_ok=True)
-manifest = root / "live/index.json"
+manifest = root / "live/hd/index.json"
 entries = json.loads(manifest.read_text())
 for name, clip in entries.items():
-    width = dict(intro=576, word=640, reply=640, line=640, count=320, take=480,
-                 kick=160, snare=160, red=160, wide=256).get(name, 192)
+    width = dict(intro=576, word=640, reply=640, line=640, count=384, take=512,
+                 kick=256, snare=192, red=256, wide=384).get(name, 320)
     height = width * 9 // 16
     # Each packet holds consecutive exposures in row order. The last has padding.
     cols, rows = (3, 3) if width > 480 else (4, 4)

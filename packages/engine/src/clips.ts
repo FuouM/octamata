@@ -1,7 +1,7 @@
 // The static player uses the actual VP9 takes. The studio keeps full-resolution
 // source cells for exports. The scene still chooses the cell on every draw.
 type Pages = {file:string;width:number;height:number;cols:number;rows:number};
-type Clip = {at:number; native?:Pages; mobile?:{file:string;width:number;height:number}; planar?:boolean; sized?:boolean; file:string; width:number; height:number; frames:number; alpha:boolean; sequence?:string[]; cells?:{cell:number}[]};
+type Clip = {preview:[number,number,[number,number][]]; at:number; native?:Pages; mobile?:{file:string;width:number;height:number}; planar?:boolean; sized?:boolean; file:string; width:number; height:number; frames:number; alpha:boolean; sequence?:string[]; cells?:{cell:number}[]};
 type Packet = {color:Uint8Array; mask?:Uint8Array; ms:number};
 export type Atlas = {canvas:HTMLCanvasElement; getFrame?:(index:number)=>HTMLCanvasElement; bytes?:number; cols:number; w:number; h:number};
 export const mobile = () => matchMedia('(pointer: coarse)').matches || /iPhone|iPad|iPod|Android/.test(navigator.userAgent);
@@ -120,7 +120,7 @@ async function native(list:Packet[],plane:'color'|'mask',clip:Clip,paint:Paint){
   video.muted=true;video.playsInline=true;video.preload='auto';
   function when(event:string,act:()=>void){
     return new Promise<void>((resolve,reject)=>{
-      const timer=setTimeout(failed,10000);
+      const timer=setTimeout(failed,30000);
       function clean(){clearTimeout(timer);video.removeEventListener(event,done);video.removeEventListener('error',failed)}
       function done(){clean();resolve()}
       function failed(){clean();reject(Error('Cannot decode '+clip.file))}
@@ -218,9 +218,8 @@ async function videoBank(clip:Clip,packets:Packet[]):Promise<Atlas>{
   return {canvas:target.canvas,getFrame,cols:1,w,h,bytes:w*h*(4+frames.length*1.5)};
 }
 
-// For a seek or a connection that falls behind, stop the song before the
-// first unavailable exposure. The player resumes at the same timestamp.
-export const stream={until:Infinity,error:''};
+// The audio clock keeps running while pending shots use preview frames.
+export const stream={until:Infinity,revision:0};
 const base=()=>new URL('./clips/',document.baseURI);
 const inFlight=new Map<string,Promise<ArrayBuffer>>();
 function request(file:string){
@@ -274,8 +273,14 @@ let grouped=false;
 const source=(clip:Clip)=>grouped && clip.native?clip.native.file:clip.file;
 type Entry=[string,Clip];
 let plan:Promise<Entry[]>|undefined;
+let preview:HTMLImageElement|undefined;
 export function primeClips(){
-  if(!plan)plan=Promise.all([request('live/index.json?v=2'),usePages()]).then(([data,pages])=>{
+  if(!preview){
+    preview=new Image();
+    preview.fetchPriority='high';
+    preview.src=new URL('live/hd/preview.webp',base()).href;
+  }
+  if(!plan)plan=Promise.all([request('live/hd/index.json'),usePages()]).then(([data,pages])=>{
     grouped=pages;
     const index:Record<string,Clip>=JSON.parse(new TextDecoder().decode(data));
     const list=Object.entries(index).sort((a,b)=>a[1].at-b[1].at);
@@ -285,46 +290,81 @@ export function primeClips(){
   });
   return plan;
 }
+
 export async function loadClips(accept:(key:string,clip:Clip,atlas:Atlas)=>void){
   const entries=await primeClips();
   const status=document.getElementById('splash-status');
   const data=document.documentElement.dataset;
-  let bytes=0,count=0,position=0;
-  const start=Math.max(0,Number(new URLSearchParams(location.search).get('t'))||0);
-  const opening=entries.filter(([,c])=>c.at<=start+.1).length;
-  async function next(){
-    const [key,clip]=entries[position]!;
-    const end=position<opening?Math.min(opening,position+4):position+4;
-    for(const [,v] of entries.slice(position,end))void request(source(v));
-    if(status && position<opening)status.textContent='Preparing opening clips '+(position+1)+' / '+opening;
-    const path=source(clip);
-    let sheet:Atlas;
-    if(clip.native && grouped){
-      try{
-        sheet=await nativePages(clip,clip.native,await request(path));
-      }catch(e){
-        console.warn('Retrying with the original WebM',clip.file,e);
-        sheet=await atlas(clip,new Uint8Array(await request(clip.file)));
-        inFlight.delete(clip.file);
-      }
-    }else sheet=await atlas(clip,new Uint8Array(await request(path)));
-    inFlight.delete(path);
-    accept(key,clip,sheet);
-    bytes+=sheet.bytes??sheet.canvas.width*sheet.canvas.height*4;
-    count+=clip.frames;
-    data.clipFrames=String(count);
-    data.clipBytes=String(bytes);
-    position++;
-    stream.until=entries[position]?.[1].at??Infinity;
+  const pending=new Set(entries.map((_,i)=>i));
+  let bytes=0,count=0,position=1;
+  // All exposures have a drawable frame before Play, even after a seek.
+  async function previews(){
+    const img=preview!;
+    try{await img.decode()}
+    catch{
+      img.src=new URL('live/hd/preview.webp?retry=1',base()).href;
+      await img.decode();
+    }
+    preview=undefined;
+    for(const [key,clip] of entries){
+      const [w,h,boxes]=clip.preview;
+      if(boxes.length!==clip.frames)throw Error('Incomplete preview '+key);
+      const ctx=surface(w,h);
+      const getFrame=(i:number)=>{
+        const [x,y]=boxes[i]!;
+        ctx.drawImage(img,x,y,w,h,0,0,w,h);
+        return ctx.canvas;
+      };
+      accept(key,clip,{canvas:ctx.canvas,w,h,cols:1,getFrame});
+    }
   }
-  while(position<opening)await next();
+  async function upgrade(i:number){
+    const [key,clip]=entries[i]!;
+    const path=source(clip);
+    try{
+      let sheet:Atlas;
+      if(clip.native && grouped){
+        try{
+          sheet=await nativePages(clip,clip.native,await request(path));
+        }catch(e){
+          console.warn('Retrying with the original WebM',clip.file,e);
+          sheet=await atlas(clip,new Uint8Array(await request(clip.file)));
+        }
+      }else sheet=await atlas(clip,new Uint8Array(await request(path)));
+      accept(key,clip,sheet);
+      bytes+=sheet.bytes??sheet.canvas.width*sheet.canvas.height*4;
+      count+=clip.frames;
+      data.clipFrames=String(count);
+      data.clipBytes=String(bytes);
+      stream.revision++;
+    }catch(e){
+      data.previewFallback='true';
+      console.warn('Keeping preview for '+key,e);
+    }finally{
+      inFlight.delete(path);
+      inFlight.delete(clip.file);
+      pending.delete(i);
+      stream.until=entries[pending.values().next().value??entries.length]?.[1].at??Infinity;
+    }
+  }
+  if(status)status.textContent='Preparing playback';
+  // Keep startup independent of any one WebM download. An already decoded
+  // intro can replace its preview as soon as the sheet is installed.
+  await previews();
+  const intro=upgrade(0);
+  await Promise.race([intro,new Promise(resolve=>setTimeout(resolve,250))]);
   data.openingFrames=String(count);
   async function ahead(){
     while(position<entries.length){
+      const i=position++;
+      for(const [,v] of entries.slice(i,i+3))void request(source(v));
       await new Promise(resolve=>setTimeout(resolve,4));
-      await next();
+      await upgrade(i);
     }
-    data.clipsReady='true';
   }
-  void ahead().catch(e=>{stream.error=String(e);console.error(e)});
+  // A native seek needs a video element and a tiled canvas. Keep just
+  // one active so the hardware decoder is available on small phones.
+  const jobs=[intro.then(ahead)];
+  if(!grouped)jobs.push(ahead());
+  void Promise.all(jobs).then(()=>{data.clipsReady='true'});
 }
