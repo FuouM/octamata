@@ -626,7 +626,7 @@ export default class Relay extends Scene {
     this.show(c,'take',frame,w,w*9/16,1+.05*Math.exp(-q*12),.5,.5);
     c.restore();
   }
-  render(f:Frame,out:THREE.WebGLRenderTarget):PostOverrides{
+  override drawLayer(f:Frame){
     const t=Math.round(f.t*60)/60;
     const c=this.layer.ctx;
     this.layer.clear(ink);
@@ -641,8 +641,12 @@ export default class Relay extends Scene {
     else if(mix===0)this.stage(c,t);
     this.band(c,t,mix,false);
     c.restore();
-    this.ctx.comp.draw(this.ctx.renderer,this.layer.upload(),out);
-    return {...NO_FILM_POST,tone:0};
+    return {layer:this.layer,post:{...NO_FILM_POST,tone:0}};
+  }
+  render(f:Frame,out:THREE.WebGLRenderTarget):PostOverrides{
+    const {layer,post}=this.drawLayer(f);
+    this.ctx.comp.draw(this.ctx.renderer,layer.upload(),out);
+    return post;
   }
   override dispose(){this.layer.dispose();}
 }

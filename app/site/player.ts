@@ -1,4 +1,4 @@
-import { stream, useClips } from '@pve/engine/clips';
+import { mobile, stream, useClips } from '@pve/engine/clips';
 // The real-time player of the static site: the engine draws each frame in the visitor's browser, the
 // audio clock (Web Audio) sets the song time. Controls: play/pause, seek bar with section ticks, section
 // jumps, volume, loop, speed, video, subtitles (language, word highlight), the options of the project
@@ -514,7 +514,60 @@ async function main() {
   const timeNow = $('time-now'), sectionEl = $('section'), monFps = $('mon-fps'), monMs = $('mon-ms'), stat = $('stat');
   let lastDrawn = -1, shownPlaying: boolean | null = null, renderMs = 0, frameMs = 16.7, lastStats = 0;
   let revision=-1, nextDraw=0, lastPaint=0, cost=0;
-  canvas.addEventListener('webglcontextrestored',()=>{dirty=true;nextDraw=0});
+  const liveHD = useClips() && mobile() && SCALE === 1;
+  const gl = engine.renderer.getContext() as WebGL2RenderingContext;
+  let fence: WebGLSync | null = null, submitted = 0, retryAt = 0;
+  let visibleLayer: HTMLCanvasElement | null = null;
+  function present(layer: HTMLCanvasElement | null) {
+    if (visibleLayer === layer) return;
+    visibleLayer?.remove();
+    visibleLayer = layer;
+    if (layer) {
+      // Keep click, seek and fullscreen handlers on the original canvas.
+      layer.style.pointerEvents = 'none';
+      layer.dataset.liveRecovery = '';
+      canvas.after(layer);
+    }
+  }
+  canvas.addEventListener('webglcontextlost', event => {
+    event.preventDefault();
+    fence = null;
+    dirty = true;
+  });
+  canvas.addEventListener('webglcontextrestored', () => {
+    fence = null;
+    retryAt = nextDraw = 0;
+    dirty = true;
+  });
+  function drawFrame(now: number) {
+    let recovery = liveHD && (gl.isContextLost() || now < retryAt);
+    if (liveHD && !recovery && fence) {
+      // Never block the audio clock or queue uploads behind an unfinished frame.
+      const state = gl.clientWaitSync(fence, 0, 0);
+      if (state === gl.TIMEOUT_EXPIRED) {
+        if (now - submitted < 350 && !visibleLayer) return false;
+        recovery = true;
+      } else {
+        gl.deleteSync(fence);
+        fence = null;
+      }
+    }
+    const layer = liveHD && (!blur || recovery) ? engine.liveLayer(t, recovery) : null;
+    if (recovery && layer) {
+      present(layer);
+      return true;
+    }
+    if (!layer) {
+      if (blur) engine.render(t, frameDt, true, blur, 0.5);
+      else engine.render(t, 1 / 60);
+    }
+    if (liveHD && !recovery) {
+      fence = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+      submitted = performance.now();
+    }
+    present(null);
+    return true;
+  }
   document.addEventListener('visibilitychange',()=>{
     if(!document.hidden){dirty=true;nextDraw=0;lastPaint=0}
   });
@@ -533,10 +586,21 @@ async function main() {
     const playing=audio.playing;
     const cap=t+.25>=stream.until ? 24 : 60;
     const fps=Math.min(cap,cost>50?15:cost>32?24:cost>19?30:60);
-    if (dirty || (playing ? now>=nextDraw-1 : t!==lastDrawn || (splash.hidden && revision!==stream.revision))) {
+    if (dirty || (visibleLayer && !gl.isContextLost() && now>=retryAt && !playing) || (playing ? now>=nextDraw-1 : t!==lastDrawn || (splash.hidden && revision!==stream.revision))) {
       const t0=performance.now();
-      if (blur) engine.render(t, frameDt, true, blur, 0.5);
-      else engine.render(t, 1 / 60);
+      try {
+        if (!drawFrame(now)) {
+          requestAnimationFrame(tick);
+          return;
+        }
+      } catch (err) {
+        // A transient upload failure must not terminate the animation loop.
+        if (now >= retryAt) console.error('Frame failed', err);
+        retryAt = now + 1000;
+        dirty = true;
+        requestAnimationFrame(tick);
+        return;
+      }
       const elapsed=performance.now()-t0;
       cost=cost*.86+elapsed*.14;
       renderMs=renderMs*.9+elapsed*.1;

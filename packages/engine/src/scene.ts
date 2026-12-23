@@ -101,6 +101,8 @@ export interface Frame {
 export type PostOverrides = Partial<PostParams>;
 
 export abstract class Scene {
+  /** Optional opaque, full-frame source for live playback without intermediate targets. */
+  drawLayer?(f: Frame): { layer: import('./gl').Layer2D; post: PostOverrides };
   /** If true, the engine fast-forwards (calls render with preroll=true) after seeks. */
   stateful = false;
   /** Max seconds of history the engine re-simulates when seeking into a stateful scene. */

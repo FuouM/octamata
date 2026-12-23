@@ -107,6 +107,30 @@ export class Engine {
   /** Share of the last frame's extra sub-frames (beyond the first set) actually shaded (1 = every tile). */
   lastShaded = 1;
   readonly finalRT = new THREE.WebGLRenderTarget(PW, PH, { type: THREE.UnsignedByteType, depthBuffer: false });
+  // Single opaque scenes can feed the same post shader directly. Exports,
+  // transitions and motion blur still use the normal render targets.
+  liveLayer(t: number, cpuOnly: boolean): HTMLCanvasElement | null {
+    const active = this.timeline.filter(e => t >= e.start && t < e.end);
+    const e = active[0];
+    if (!e || active.length !== 1 || e.over) return null;
+    const scene = this.loaded.get(e.id)?.scene;
+    if (!scene?.drawLayer || scene.stateful) return null;
+    SS_TAP.value = -1;
+    FRAME_SKEW.value = 0;
+    clearMarks();
+    markScope(e.id, true);
+    const seek = this.lastT < 0 || t < this.lastT || t - this.lastT > .25;
+    this.lastT = t;
+    const { layer, post } = scene.drawLayer(this.frameFor(e, t, seek ? 0 : 1/60, seek, false, null, 1, 0));
+    if (!cpuOnly) {
+      const p = { ...DEFAULT_POST, ...e.post, ...post };
+      const hud = this.hud.draw(t, { opacity: this.hudOff ? 0 : p.hud, frame: p.frame, paper: p.paper, overlay: p.overlay ?? {} });
+      this.post.render(this.renderer, layer.upload(), hud, null, p, t);
+      this.lastPost = p;
+    }
+    return layer.canvas;
+  }
+
   /** Packed RGB readback of the finished frame (readStart / readFinish). */
   readonly readback: PackedReadback;
   readonly blit: FSPass;
