@@ -1,8 +1,8 @@
 # [VVMV] Octamata (GPT-6.3 Astra)
 
-[Watch WebM](https://mistermeangreen.github.io/octamata/watch.html) · [Live WebGL](https://mistermeangreen.github.io/octamata/?project=octamata&playback=live) · [Source clips](webm/clips)
+[Live WebGL](https://mistermeangreen.github.io/octamata/?project=octamata&playback=live) · [Source clips](webm/clips) · [Watch WebM](https://mistermeangreen.github.io/octamata/watch.html)
 
-Touch devices with VP9 and Opus support open the 720p WebM to avoid decoding the entire scene at startup. The live player retains the original editable frame sources and playback controls. The browser build copies the finished video from `app/public/`.
+Mobile and desktop open the live WebGL player. It decodes the VP9 WebM clips into frame sheets at startup so the scene can jump between frames in sync with the audio. Phones use smaller sheets and a lower default render resolution. The studio keeps the original sources for editing. The separate Watch WebM link plays the finished video.
 
 | Video | Live in your browser | Audio |
 |---|---|---|

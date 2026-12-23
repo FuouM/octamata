@@ -2,16 +2,8 @@
 <html lang="en">
 <head>
 <script>
-(() => {
-  const url = new URL(location.href);
-  const mode = url.searchParams.get('playback');
-  const touch = matchMedia('(pointer: coarse)').matches || /iPhone|iPad|iPod|Android/.test(navigator.userAgent);
-  if (url.searchParams.get('project') !== 'octamata' || mode === 'live') return;
-  if (mode !== 'webm' && (!touch || !document.createElement('video').canPlayType('video/webm; codecs="vp9, opus"'))) return;
-  const target = new URL('./watch.html', url);
-  target.search = url.search;
-  location.replace(target.href);
-})();
+  // The regular project link always enters the live renderer.
+  document.documentElement.setAttribute('data-webm-clips','');
 </script>
 <meta charset="utf-8" />
 <title>pve</title>
@@ -28,7 +20,7 @@
       <span class="daw-chip daw-chip--accent">PLAYER</span>
     </a>
     <a class="daw-menu-btn" href="https://github.com/MisterMeanGreen/octamata" target="_blank" rel="noopener">Source code</a>
-    <a class="daw-menu-btn" href="./watch.html">WebM</a>
+    <a class="daw-menu-btn" href="./watch.html">Video only</a>
     <div class="daw-menubar-right" id="menu-right">
       <button class="daw-menu-btn" id="menu-fullscreen" title="Toggle fullscreen (F)">Fullscreen (F)</button>
     </div>

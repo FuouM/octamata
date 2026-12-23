@@ -3,6 +3,9 @@
 // Kept in its own module so glsl/common.ts can use it without an import cycle through gl.ts.
 function readScale() {
   if (typeof location === 'undefined') return 1;
+  if (typeof document !== 'undefined' && document.documentElement.hasAttribute('data-webm-clips') &&
+      !new URLSearchParams(location.search).has('scale') &&
+      (matchMedia('(pointer: coarse)').matches || /iPhone|iPad|iPod|Android/.test(navigator.userAgent))) return 0.5;
   const raw = Number(new URLSearchParams(location.search).get('scale') ?? '1');
   if (raw === 0.5) return 0.5;
   const s = Math.round(raw);
