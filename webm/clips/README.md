@@ -15,6 +15,10 @@ Mortdani’s 1920×1080 blue-screen footage supplies Jack’s lead. The key reta
 
 To regenerate the four pairs, run `python webm/lead.py path/to/bluescreen.mp4` from the repository root with FFmpeg installed. The supplied source runs at 30000/1001 fps. Its frames start one exposure earlier than the plate offsets. Both inputs share a 30,000 tick clock during compositing.
 
+### Native VP9 fallback
+
+If the browser cannot use WebCodecs for VP9, the live player reads [grouped WebMs](live/native). Each packet contains nine or sixteen source exposures in row order. The score selects individual cells and still composites the scene live. This trades a larger download for fewer seeks. Run `python webm/pack.py` after replacing any shot to refresh these files and the playback manifest.
+
 ## Original editing clips
 
 These 13 clips contain the original moving frames from the 34 JPEG sheets. Each clip uses the frame rate in the plate manifest. Only populated cells are encoded. The count runs for 174 frames. For the original offsets, sheet geometry and playback timing see index.json and the PVE score.

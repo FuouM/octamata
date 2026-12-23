@@ -1,6 +1,7 @@
 // The static player uses the actual VP9 takes. The studio keeps full-resolution
 // source cells for exports. The scene still chooses the cell on every draw.
-type Clip = {at:number; mobile?:{file:string;width:number;height:number}; planar?:boolean; sized?:boolean; file:string; width:number; height:number; frames:number; alpha:boolean; sequence?:string[]; cells?:{cell:number}[]};
+type Pages = {file:string;width:number;height:number;cols:number;rows:number};
+type Clip = {at:number; native?:Pages; mobile?:{file:string;width:number;height:number}; planar?:boolean; sized?:boolean; file:string; width:number; height:number; frames:number; alpha:boolean; sequence?:string[]; cells?:{cell:number}[]};
 type Packet = {color:Uint8Array; mask?:Uint8Array; ms:number};
 export type Atlas = {canvas:HTMLCanvasElement; getFrame?:(index:number)=>HTMLCanvasElement; bytes?:number; cols:number; w:number; h:number};
 export const mobile = () => matchMedia('(pointer: coarse)').matches || /iPhone|iPad|iPod|Android/.test(navigator.userAgent);
@@ -240,14 +241,46 @@ function request(file:string){
   }
   return inFlight.get(file)!;
 }
+// Native video seeking re-decodes a GOP for each request. These all-keyframe
+// WebMs group 9 or 16 exposures in a packet. Only the scene chooses which
+// exposure is displayed. The final packet may have empty cells.
+async function nativePages(clip:Clip, pages:Pages, bytes:ArrayBuffer):Promise<Atlas>{
+  const {width:w,height:h,cols,rows}=pages;
+  const size=cols*rows, list=packets(new Uint8Array(bytes));
+  if(list.length!==Math.ceil(clip.frames/size))throw Error('Incomplete '+pages.file);
+  const across=Math.ceil(Math.sqrt(clip.frames*h/w));
+  const target=surface(across*w,Math.ceil(clip.frames/across)*h);
+  const video={...clip,file:pages.file,width:w*cols,height:h*rows};
+  try{
+    await native(list,'color',video,(v,page)=>{
+      const start=page*size;
+      for(let j=0;j<size && start+j<clip.frames;j++){
+        const i=start+j;
+        target.drawImage(v,j%cols*w,Math.floor(j/cols)*h,w,h,
+          i%across*w,Math.floor(i/across)*h,w,h);
+      }
+    });
+    return {canvas:target.canvas,cols:across,w,h};
+  }catch(e){target.canvas.width=0;throw e}
+}
+async function usePages(){
+  if(typeof VideoDecoder==='undefined'||location.search.includes('decoder=native'))return true;
+  try{
+    const result=await VideoDecoder.isConfigSupported({codec:'vp09.00.10.08',hardwareAcceleration:'prefer-software'});
+    return !result.supported;
+  }catch{return true}
+}
+let grouped=false;
+const source=(clip:Clip)=>grouped && clip.native?clip.native.file:clip.file;
 type Entry=[string,Clip];
 let plan:Promise<Entry[]>|undefined;
 export function primeClips(){
-  if(!plan)plan=request('live/index.json').then(data=>{
+  if(!plan)plan=Promise.all([request('live/index.json?v=2'),usePages()]).then(([data,pages])=>{
+    grouped=pages;
     const index:Record<string,Clip>=JSON.parse(new TextDecoder().decode(data));
     const list=Object.entries(index).sort((a,b)=>a[1].at-b[1].at);
     for(const [,clip] of list)if(mobile()&&clip.mobile)Object.assign(clip,clip.mobile);
-    for(const [,clip] of list.filter(([,v])=>!v.at).slice(0,4))void request(clip.file);
+    for(const [,clip] of list.filter(([,v])=>!v.at).slice(0,4))void request(source(clip));
     return list;
   });
   return plan;
@@ -262,11 +295,20 @@ export async function loadClips(accept:(key:string,clip:Clip,atlas:Atlas)=>void)
   async function next(){
     const [key,clip]=entries[position]!;
     const end=position<opening?Math.min(opening,position+4):position+4;
-    for(const [,v] of entries.slice(position,end))void request(v.file);
+    for(const [,v] of entries.slice(position,end))void request(source(v));
     if(status && position<opening)status.textContent='Preparing opening clips '+(position+1)+' / '+opening;
-    const file=await request(clip.file);
-    inFlight.delete(clip.file);
-    const sheet=await atlas(clip,new Uint8Array(file));
+    const path=source(clip);
+    let sheet:Atlas;
+    if(clip.native && grouped){
+      try{
+        sheet=await nativePages(clip,clip.native,await request(path));
+      }catch(e){
+        console.warn('Retrying with the original WebM',clip.file,e);
+        sheet=await atlas(clip,new Uint8Array(await request(clip.file)));
+        inFlight.delete(clip.file);
+      }
+    }else sheet=await atlas(clip,new Uint8Array(await request(path)));
+    inFlight.delete(path);
     accept(key,clip,sheet);
     bytes+=sheet.bytes??sheet.canvas.width*sheet.canvas.height*4;
     count+=clip.frames;
