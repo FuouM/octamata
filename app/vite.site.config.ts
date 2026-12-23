@@ -62,7 +62,7 @@ function siteData(ids: string[]): Plugin {
     generateBundle() {
       const clips = path.join(REPO, 'webm/clips');
       for (const f of files(clips)) {
-        if (f.endsWith('.webm') || f === 'index.json')
+        if (f.endsWith('.webm') || f.endsWith('index.json') || f === 'live/backdrops.jpg')
           this.emitFile({ type:'asset', fileName:'clips/' + f, source:readFileSync(path.join(clips,f)) });
       }
       const list = ids.map((id) => {

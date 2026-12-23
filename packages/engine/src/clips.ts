@@ -1,8 +1,8 @@
 // The static player uses the actual VP9 takes. The studio keeps full-resolution
 // source cells for exports. The scene still chooses the cell on every draw.
-type Clip = {file:string; width:number; height:number; frames:number; alpha:boolean; sequence?:string[]; cells?:{cell:number}[]};
+type Clip = {at:number; mobile?:{file:string;width:number;height:number}; planar?:boolean; sized?:boolean; file:string; width:number; height:number; frames:number; alpha:boolean; sequence?:string[]; cells?:{cell:number}[]};
 type Packet = {color:Uint8Array; mask?:Uint8Array; ms:number};
-export type Atlas = {canvas:HTMLCanvasElement; cols:number; w:number; h:number};
+export type Atlas = {canvas:HTMLCanvasElement; getFrame?:(index:number)=>HTMLCanvasElement; bytes?:number; cols:number; w:number; h:number};
 export const mobile = () => matchMedia('(pointer: coarse)').matches || /iPhone|iPad|iPod|Android/.test(navigator.userAgent);
 export const useClips = () => document.documentElement.hasAttribute('data-webm-clips') &&
   new URLSearchParams(location.search).get('clips') !== 'original';
@@ -52,12 +52,12 @@ async function unpack(frame:VideoFrame,out:ImageData,x:number,y:number,w:number,
   const layout=await frame.copyTo(bytes);
   const Y=layout[0]!,U=layout[1]!,V=layout[2]!,rgba=out.data;
   for(let row=0;row<h;row++){
-    const sy=Math.min(height-2,Math.floor((row+.5)*height/h)&~1);
+    const sy=height===h ? row : Math.min(height-2,Math.floor((row+.5)*height/h)&~1);
     let dst=((y+row)*out.width+x)*4;
     for(let col=0;col<w;col++,dst+=4){
-      const sx=Math.min(width-2,Math.floor((col+.5)*width/w)&~1);
+      const sx=width===w ? col : Math.min(width-2,Math.floor((col+.5)*width/w)&~1);
       const i=Y.offset+sy*Y.stride+sx;
-      const l=(bytes[i]!+bytes[i+1]!+bytes[i+Y.stride]!+bytes[i+Y.stride+1]!)*.25;
+      const l=width===w && height===h ? bytes[i]! : (bytes[i]!+bytes[i+1]!+bytes[i+Y.stride]!+bytes[i+Y.stride+1]!)*.25;
       if(alpha){rgba[dst+3]=l;continue}
       const u=bytes[U.offset+(sy>>1)*U.stride+(sx>>1)]!-128;
       const v=bytes[V.offset+(sy>>1)*V.stride+(sx>>1)]!-128;
@@ -144,13 +144,22 @@ function surface(w:number,h:number){
 async function atlas(clip:Clip,data:Uint8Array,cols?:number){
   const packetsIn=packets(data);
   if(packetsIn.length!==clip.frames||packetsIn.some(f=>!!f.mask!==clip.alpha))throw Error('Mismatched clip '+clip.file);
-  const divisor=mobile()?4:2;
+  const codecs=typeof VideoDecoder!=='undefined' && !location.search.includes('decoder=native');
+  if(clip.planar && codecs){
+    try{return await videoBank(clip,packetsIn)}
+    catch(e){console.warn('Using canvas frame bank',clip.file,e)}
+  }
+  // Limit the fallback to a single mobile-safe texture per take.
+  const divisor=clip.planar ? Math.max(1,clip.width/(clip.frames>100?320:mobile()?608:768)) :
+    clip.sized ? (mobile() && clip.file!=='live/vox.webm' ? (clip.file.startsWith('live/j') ? 2 : 4/3) : 1)
+    : mobile()?4:2;
   const w=Math.ceil(clip.width/divisor),h=Math.ceil(clip.height/divisor);
   const across=cols||Math.ceil(Math.sqrt(clip.frames*h/w));
   const target=surface(across*w,Math.ceil(clip.frames/across)*h);
   const image=target.createImageData(target.canvas.width,target.canvas.height);
+  let direct=false;
   async function render(plane:'mask'|'color'){
-    if(typeof VideoDecoder!=='undefined' && !location.search.includes('decoder=native')){
+    if(codecs){
       try{
         await decode(packetsIn,plane,(v,i)=>unpack(v,image,i%across*w,Math.floor(i/across)*h,w,h,plane==='mask'));
         return;
@@ -159,6 +168,11 @@ async function atlas(clip:Clip,data:Uint8Array,cols?:number){
     const scratch=surface(w,h);
     try{
       await native(packetsIn,plane,clip,(v,i)=>{
+        if(!clip.alpha){
+          target.drawImage(v,i%across*w,Math.floor(i/across)*h,w,h);
+          direct=true;
+          return;
+        }
         scratch.drawImage(v,0,0,w,h);
         const pixels=scratch.getImageData(0,0,w,h).data;
         for(let row=0;row<h;row++){
@@ -172,29 +186,103 @@ async function atlas(clip:Clip,data:Uint8Array,cols?:number){
   }
   await render('color');
   if(clip.alpha)await render('mask');
-  target.putImageData(image,0,0);
+  if(!direct)target.putImageData(image,0,0);
   return {canvas:target.canvas,cols:across,w,h};
 }
 
-export async function loadClips(accept:(key:string,clip:Clip,atlas:Atlas)=>void,columns?:(name:string)=>number){
-  const base=new URL('./clips/',document.baseURI);
-  async function get(file:string){
-    const res=await fetch(new URL(file,base));
-    if(!res.ok)throw Error('WebM '+file+': HTTP '+res.status);
-    return res;
+
+// Keep opaque HD shots in compact I420, independent of the decoder's pool.
+// Only the exposure selected by the score needs a drawable RGBA surface.
+async function videoBank(clip:Clip,packets:Packet[]):Promise<Atlas>{
+  const {width:w,height:h}=clip;
+  const frames:Uint8Array[]=[];
+  const layout=[{offset:0,stride:w},{offset:w*h,stride:w/2},{offset:w*h*5/4,stride:w/2}];
+  await decode(packets,'color',async (v,i)=>{
+    if(v.format!=='I420'||v.displayWidth!==w||v.displayHeight!==h)throw Error('Unexpected VP9 format');
+    const copy=new Uint8Array(w*h*3/2);
+    await v.copyTo(copy,{layout});
+    frames[i]=copy;
+  });
+  const target=surface(w,h);
+  let current=-1;
+  const getFrame=(i:number)=>{
+    if(i!==current){
+      const v=new VideoFrame(frames[i]!,{format:'I420',codedWidth:w,codedHeight:h,timestamp:i,layout,
+        colorSpace:{matrix:'smpte170m',fullRange:false,primaries:'bt709',transfer:'bt709'}});
+      try{target.drawImage(v,0,0);current=i}finally{v.close()}
+    }
+    return target.canvas;
+  };
+  getFrame(0);
+  return {canvas:target.canvas,getFrame,cols:1,w,h,bytes:w*h*(4+frames.length*1.5)};
+}
+
+// For a seek or a connection that falls behind, stop the song before the
+// first unavailable exposure. The player resumes at the same timestamp.
+export const stream={until:Infinity,error:''};
+const base=()=>new URL('./clips/',document.baseURI);
+const inFlight=new Map<string,Promise<ArrayBuffer>>();
+function request(file:string){
+  if(!inFlight.has(file)){
+    const job=(async()=>{
+      for(let attempt=0;;attempt++){
+        try{
+          const response=await fetch(new URL(file,base()),{signal:AbortSignal.timeout(30000)});
+          if(!response.ok)throw Error('HTTP '+response.status);
+          return await response.arrayBuffer();
+        }catch(e){
+          if(attempt===1)throw Error('WebM '+file+' failed: '+String(e));
+        }
+      }
+    })();
+    inFlight.set(file,job);
+    void job.catch(()=>{}); // report prefetch errors when this take is due
   }
-  const index:Record<string,Clip>=await (await get('index.json')).json();
-  let bytes=0,count=0;
-  for(const [key,clip] of Object.entries(index)){
-    const status=document.getElementById('splash-status');
-    if(status)status.textContent='Loading WebM clip '+(Object.keys(index).indexOf(key)+1)+' of '+Object.keys(index).length;
-    const data=new Uint8Array(await (await get(clip.file)).arrayBuffer());
-    const sheet=await atlas(clip,data,columns?.(key));
+  return inFlight.get(file)!;
+}
+type Entry=[string,Clip];
+let plan:Promise<Entry[]>|undefined;
+export function primeClips(){
+  if(!plan)plan=request('live/index.json').then(data=>{
+    const index:Record<string,Clip>=JSON.parse(new TextDecoder().decode(data));
+    const list=Object.entries(index).sort((a,b)=>a[1].at-b[1].at);
+    for(const [,clip] of list)if(mobile()&&clip.mobile)Object.assign(clip,clip.mobile);
+    for(const [,clip] of list.filter(([,v])=>!v.at).slice(0,4))void request(clip.file);
+    return list;
+  });
+  return plan;
+}
+export async function loadClips(accept:(key:string,clip:Clip,atlas:Atlas)=>void){
+  const entries=await primeClips();
+  const status=document.getElementById('splash-status');
+  const data=document.documentElement.dataset;
+  let bytes=0,count=0,position=0;
+  const start=Math.max(0,Number(new URLSearchParams(location.search).get('t'))||0);
+  const opening=entries.filter(([,c])=>c.at<=start+.1).length;
+  async function next(){
+    const [key,clip]=entries[position]!;
+    const end=position<opening?Math.min(opening,position+4):position+4;
+    for(const [,v] of entries.slice(position,end))void request(v.file);
+    if(status && position<opening)status.textContent='Preparing opening clips '+(position+1)+' / '+opening;
+    const file=await request(clip.file);
+    inFlight.delete(clip.file);
+    const sheet=await atlas(clip,new Uint8Array(file));
     accept(key,clip,sheet);
-    bytes+=sheet.canvas.width*sheet.canvas.height*4;
+    bytes+=sheet.bytes??sheet.canvas.width*sheet.canvas.height*4;
     count+=clip.frames;
-    document.documentElement.dataset.clipFrames=String(count);
-    document.documentElement.dataset.clipBytes=String(bytes);
-    await new Promise(r=>setTimeout(r,0));
+    data.clipFrames=String(count);
+    data.clipBytes=String(bytes);
+    position++;
+    stream.until=entries[position]?.[1].at??Infinity;
   }
+  while(position<opening)await next();
+  data.openingFrames=String(count);
+  async function ahead(){
+    while(position<entries.length){
+      await new Promise(resolve=>setTimeout(resolve,4));
+      await next();
+    }
+    data.clipsReady='true';
+  }
+  void ahead().catch(e=>{stream.error=String(e);console.error(e)});
 }

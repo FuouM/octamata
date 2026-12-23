@@ -164,11 +164,12 @@ export class Engine {
     only?: (e: TimelineEntry) => boolean,
     onProgress?: (p: InitProgress) => void,
     warm = false,
+    systemFonts = true,
   ) {
     onProgress?.({ phase: 'manifest', count: 5, total: 100, detail: 'Loading manifest & project inputs...' });
     const project = await this.loadProject();
     onProgress?.({ phase: 'fonts', count: 15, total: 100, detail: 'Loading typographic font faces...' });
-    await Promise.all([loadFonts(project.fonts), loadStrokeFonts(project.fonts)]);
+    if (systemFonts) await Promise.all([loadFonts(project.fonts), loadStrokeFonts(project.fonts)]);
     this.audio = project.audio;
     this.lyrics = project.lyrics;
     this.timeline = project.timeline;

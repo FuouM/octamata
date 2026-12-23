@@ -1,3 +1,4 @@
+import { stream, useClips } from '@pve/engine/clips';
 // The real-time player of the static site: the engine draws each frame in the visitor's browser, the
 // audio clock (Web Audio) sets the song time. Controls: play/pause, seek bar with section ticks, section
 // jumps, volume, loop, speed, video, subtitles (language, word highlight), the options of the project
@@ -163,12 +164,14 @@ async function main() {
     if (v !== o.default) await o.apply(v, assetsUrl);
   }
 
-  await Promise.all([engine.init(undefined, (p) => loader?.engine(p)), audio.ready]);
+  // This scene brings its own lettering. Skip the studio's type library.
+  await Promise.all([engine.init(undefined, (p) => loader?.engine(p), false, false), audio.ready]);
   if (engine.errors.length) console.error(engine.errors.join('\n\n'));
   if (audio.loadError) console.error(audio.loadError);
   const failed = engine.errors.filter((e) => DOWNLOAD.test(e));
   if (audio.loadError && DOWNLOAD.test(String(audio.loadError))) failed.push(new URL(inputs.mix, location.href).href);
   if (failed.length) return loadFailed(failed.flatMap((e) => failedUrls(e)));
+  if(useClips() && engine.errors.length)return fail('A scene could not load. Reload to retry.');
   document.title = project.title;
   $('title').textContent = project.title;
   $('dlg-title').textContent = project.title;
@@ -213,7 +216,17 @@ async function main() {
       splash.hidden = false;
     }
   };
-  const toggle = () => (audio.playing ? audio.pause() : void play());
+  let buffering=false, autoResume=false;
+  const notice=document.createElement('div');
+  notice.className='pl-buffer';
+  notice.hidden=true;
+  notice.setAttribute('role','status');
+  canvas.parentElement!.append(notice);
+  const toggle = () => {
+    if(buffering){autoResume=!autoResume;return}
+    if(audio.playing)audio.pause();
+    else void play();
+  };
   ended = () => {
     t = 0;
     dirty = true;
@@ -517,6 +530,22 @@ async function main() {
         audio.seek(0);
         dirty = true;
       }
+    }
+    // The same gate covers normal playback, scrubbing, keyboard jumps and blur samples.
+    if(t+.08>=stream.until){
+      if(audio.playing){audio.pause();autoResume=true}
+      buffering=true;
+      notice.hidden=false;
+      const message=stream.error?'Clip failed to load. Reload to retry.':'Loading scene…';
+      if(notice.textContent!==message)notice.textContent=message;
+      requestAnimationFrame(tick);
+      return;
+    }
+    if(buffering){
+      buffering=false;
+      notice.hidden=true;
+      dirty=true;
+      if(autoResume){autoResume=false;void play()}
     }
     if (audio.playing || dirty || t !== lastDrawn) {
       const t0 = performance.now();

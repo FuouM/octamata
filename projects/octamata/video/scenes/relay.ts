@@ -2,7 +2,7 @@ import { loadClips, useClips, mobile } from '@pve/engine/clips';
 // Part 14. Draw live source windows against the 192 BPM REAPER selection.
 // Coordinates below follow the original 1280x720 plate, then scale to PVE's 1080p canvas.
 import type * as THREE from 'three';
-import { Layer2D, W, H } from '@pve/engine/gl';
+import { Layer2D, W, H, SCALE } from '@pve/engine/gl';
 import { NO_FILM_POST } from '@pve/engine/post';
 import { Scene, perRenderer, type Frame, type PostOverrides } from '@pve/engine/scene';
 import { clamp, lerp, smoothstep } from '@pve/engine/util';
@@ -10,7 +10,7 @@ import { clamp, lerp, smoothstep } from '@pve/engine/util';
 type Ctx = CanvasRenderingContext2D;
 type Cue = { track:number; t:number; d:number; off:number; rate:number; pitch:number; frame:number; flip:boolean; sample:number; endFrame:number };
 type Hit = { c:Cue; age:number; src:number; i:number; on:boolean };
-type Sheet = { start:number; fps:number; step:number; head:number; n:number; w:number; h:number; cols:number; rows:number; count:number; pages:(HTMLCanvasElement|ImageBitmap)[]; dx?:number; dy?:number };
+type Sheet = { start:number; fps:number; step:number; head:number; n:number; w:number; h:number; cols:number; rows:number; count:number; pages:(HTMLCanvasElement|ImageBitmap)[]; getFrame?:(i:number)=>HTMLCanvasElement; dx?:number; dy?:number };
 type Sign = { x:number; y:number; w:number; h:number; angle:number };
 // The printed faces are keyed from footage already in the project. The crop
 // coordinates refer to a 480 x 270 view of each shot, including its chin curve.
@@ -25,6 +25,9 @@ const inks = [
   ['#290e2c','#611438','#ad3350','#fc7358','#ffe194'],
   ['#0b1232','#233973','#4369b7','#7bbdf1','#c1f7f4']
 ];
+function pageFor(s:Sheet,i:number){
+  return s.getFrame?.(i) ?? s.pages[Math.floor(i/(s.cols*s.rows))]!;
+}
 function crop(c:Ctx,s:Sheet,page:CanvasImageSource,x:number,y:number,w:number,h:number,tx:number,ty:number,tw:number,th:number){
   const dx=s.dx??1,dy=s.dy??1;
   c.drawImage(page,x*dx,y*dy,w*dx,h*dy,tx,ty,tw,th);
@@ -38,7 +41,7 @@ function printFaces(book:Record<string,Sheet>) {
     const a=canvas.getContext('2d',{willReadFrequently:true})!;
     a.translate(176-2*o.x,196-2*o.y);a.scale(2,2);
     a.clip(new Path2D(o.path));
-    crop(a,s,s.pages[Math.floor(o.frame/(s.cols*s.rows))]!,
+    crop(a,s,pageFor(s,o.frame),
       (k%s.cols)*s.w,Math.floor(k/s.cols)*s.h,s.w,s.h,0,0,480,270);
     const d=a.getImageData(0,0,352,392).data;
     const levels=new Int8Array(352*392);
@@ -79,10 +82,10 @@ function printFaces(book:Record<string,Sheet>) {
 // the whites of Elmo's eyes. Outlines are expanded from the actual alpha.
 type Piece = {image:HTMLCanvasElement; ratio:number};
 function makePiece(s:Sheet,i:number,key:string):Piece{
-  const red=key==='red', head=key==='word', scale=s.dx && mobile() ? 0.5 : 1;
-  const iw=(red?238:head?790:490)*scale;
+  const red=key==='red', head=key==='word', scale=s.dx ? (head ? (mobile()?0.8:1.35) : 0.5) : 1;
+  const iw=Math.ceil((red?238:head?790:490)*scale);
   const ih=Math.ceil((red?177:head?552:318)*scale);
-  const page=s.pages[Math.floor(i/(s.rows*s.cols))]!;
+  const page=pageFor(s,i);
   const k=i%(s.rows*s.cols);
   const canvas=(w:number,h:number)=>{
     const m=document.createElement('canvas');m.width=w;m.height=h;return m;
@@ -132,30 +135,20 @@ function makePiece(s:Sheet,i:number,key:string):Piece{
   const ratio=output.width/output.height;
   return {image:output,ratio};
 }
-function paperCutouts(book:Record<string,Sheet>){
-  const cuts:Record<string,Piece[]>={};
-  for(const [key,from] of [['red',0],['intro',13],['word',12],['wide',0]] as const){
-    const s=book[key]!, end=key==='intro'?23:s.n;
-    const samples:Piece[]=[];
-    for(let i=from;i<end;i++)samples[i]=makePiece(s,i,key);
-    cuts[key]=samples;
-  }
-  return cuts;
-}
 const plates = perRenderer(async ctx => {
   const json = async (name:string) => {
     const res = await fetch(ctx.assets + name + '.json');
     if (!res.ok) throw new Error(name + ': HTTP ' + res.status);
     return res.json();
   };
-  const book:Record<string,Sheet> = await json('plates');
-  const signs:Sign[] = await json('sign');
-  const {tracks,rise}=await json('score') as {tracks:Record<number,Cue[]>;rise:[number,number][]};
+  const [book,signs,{tracks,rise}]=await Promise.all([json('plates'),json('sign'),json('score')]) as
+    [Record<string,Sheet>, Sign[], {tracks:Record<number,Cue[]>;rise:[number,number][]}];
   if (useClips()) {
     await loadClips((name,clip,a)=>{
       const s=book[name]!;
       if (clip.frames!==s.n) throw Error('Wrong frame count for '+name);
-      s.cols=a.cols; s.rows=Math.ceil(s.n/s.cols); s.pages=[a.canvas];
+      s.cols=a.cols; s.rows=a.getFrame?1:Math.ceil(s.n/s.cols); s.pages=[a.canvas];
+      if(a.getFrame)s.getFrame=a.getFrame;
       s.dx=a.w/s.w; s.dy=a.h/s.h;
     });
   } else for (const [name,s] of Object.entries(book)) {
@@ -166,7 +159,7 @@ const plates = perRenderer(async ctx => {
     }));
     await ctx.slice();
   }
-  return { book, tracks, signs, rise, cuts:paperCutouts(book), faces:printFaces(book) };
+  return { book, tracks, signs, rise, cuts:new Map<string,Piece>(), faces:printFaces(book) };
 });
 const beat = 60/192, bar = beat*4;
 const snap = (h:Hit, tau=.076) => Math.exp(-h.age/tau);
@@ -178,7 +171,7 @@ function oct(c:Ctx,w:number,h:number,k:number) {
   c.lineTo(x-k,y);c.lineTo(-x+k,y);c.lineTo(-x,y-k);c.lineTo(-x,-y+k);c.closePath();
 }
 export default class Relay extends Scene {
-  private layer = new Layer2D(W,H,1,{gpu:true});
+  private layer = new Layer2D(W,H,Math.min(1,SCALE),{gpu:true});
   private assets!:Awaited<ReturnType<typeof plates>>;
   override async init(){this.assets = await plates(this.ctx);}
   private note(tr:number,t:number): Hit | null {
@@ -201,7 +194,7 @@ export default class Relay extends Scene {
     const sx=clamp(fx*s.w-sw/2,2,s.w-sw-2),sy=clamp(fy*s.h-sh/2,2,s.h-sh-2);
     c.save();
     if(mirror)c.scale(-1,1);
-    const page=s.pages[Math.floor(i/(s.cols*s.rows))]!;
+    const page=pageFor(s,i);
     // Extend the empty sky above the head during the shakers' spins. This
     // keeps the nose on its pivot even when the long edge goes vertical.
     const extra=key==='perc'?Math.max(0,2-(fy*s.h-sh/2)):0;
@@ -292,9 +285,13 @@ export default class Relay extends Scene {
     c.restore();
   }
   private paper(c:Ctx,key:string,id:number,x:number,y:number,h:number,angle:number,flip:boolean){
-    const list=this.assets.cuts[key]!;
-    const shot=list[clamp(id,0,list.length-1)];
-    if(!shot)throw new Error('Missing cutout '+key+' '+id);
+    const s=this.assets.book[key]!, i=clamp(id,0,s.n-1);
+    const name=key+'-'+i;
+    let shot=this.assets.cuts.get(name);
+    if(!shot){
+      shot=makePiece(s,i,key);
+      this.assets.cuts.set(name,shot);
+    }
     c.save();c.translate(x,y);c.rotate(angle);
     if(flip)c.scale(-1,1);
     c.drawImage(shot.image,-shot.ratio*h/2,-h/2,h*shot.ratio,h);c.restore();

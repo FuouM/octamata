@@ -2,7 +2,7 @@
 
 [Live WebGL](https://mistermeangreen.github.io/octamata/?project=octamata&playback=live) · [Source clips](webm/clips) · [Watch WebM](https://mistermeangreen.github.io/octamata/watch.html)
 
-Mobile and desktop open the live WebGL player. It decodes the VP9 WebM clips into frame sheets at startup so the scene can jump between frames in sync with the audio. Phones use smaller sheets and a lower default render resolution. The studio keeps the original sources for editing. The separate Watch WebM link plays the finished video.
+The live WebGL player starts with the opening WebM clips and prepares later shots in the background. If you seek ahead of the buffer, the song waits for the picture. Phones default to 960×540. [Live clip details](webm/clips/README.md) · [Watch WebM](https://mistermeangreen.github.io/octamata/watch.html) plays the previous fixed render.
 
 | Video | Live in your browser | Audio |
 |---|---|---|

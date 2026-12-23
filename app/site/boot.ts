@@ -2,11 +2,15 @@
 // As in ../src/boot.ts, the project palette must be in place before the engine modules load.
 import '../src/ui/soulwindow';
 import { setPalette } from '@pve/engine/palette';
-import { fetchInputs, projectId } from '../src/inputs';
+import { primeClips, useClips } from '@pve/engine/clips';
+import { fetchInputs, projectId, siteProjects } from '../src/inputs';
 import { DOWNLOAD, failedUrls } from './failure';
 
 // without ?project= the page only offers the videos: it loads no project, so it applies no palette
 if (projectId()) {
+  // Overlap the opening media and project list with the engine download.
+  if(useClips())void primeClips().catch(()=>{}); // scene init reports failures
+  void siteProjects().catch(()=>{});
   try {
     const inputs = await fetchInputs();
     if (inputs.assets.palette) setPalette(inputs.assets.palette);
