@@ -1,4 +1,4 @@
-import { mobile, stream, useClips } from '@pve/engine/clips';
+import { stream, useClips } from '@pve/engine/clips';
 // The real-time player of the static site: the engine draws each frame in the visitor's browser, the
 // audio clock (Web Audio) sets the song time. Controls: play/pause, seek bar with section ticks, section
 // jumps, volume, loop, speed, video, subtitles (language, word highlight), the options of the project
@@ -75,6 +75,35 @@ $('controls').prepend(seek.el);
 // the loading screen is up from the first moment; main() fills it
 let loader: Loader | null = null;
 
+const recording = './octamata.webm?v=85f66e825e';
+const videoOnly = document.querySelector<HTMLAnchorElement>('a[href="./watch.html"]')!;
+
+// Before Play the native controls are a last resort for a device that
+// can't initialize this project. Do not wait on another WebGL reload.
+function recordedPlayer(time: number) {
+  const video = document.createElement('video');
+  if (!video.canPlayType('video/webm; codecs="vp9, opus"')) return false;
+  video.controls = video.playsInline = true;
+  video.style.cssText = 'width:100%;height:100%;object-fit:contain;background:#000';
+  video.addEventListener('loadedmetadata', () => {
+    if (time > 0 && Number.isFinite(time)) video.currentTime = Math.min(time, video.duration);
+  }, { once: true });
+  video.addEventListener('error', () => {
+    const link = document.createElement('a');
+    link.href = location.href;
+    link.textContent = 'Video unavailable. Retry live playback';
+    frame.replaceChildren(link);
+  });
+  loader?.dispose();
+  loader = null;
+  frame.replaceChildren(video);
+  $('mon-res').textContent = 'Video only';
+  $('menu-fullscreen').hidden = true;
+  video.src = recording;
+  window.pveLoadDone();
+  return true;
+}
+
 function fail(message: string) {
   loader?.fail(message);
   splashStatus.textContent = loader ? '' : message;
@@ -139,6 +168,7 @@ async function main() {
     engine = new Engine(canvas, loadProject);
   } catch (e) {
     console.error(e);
+    if (recordedPlayer(startAt)) return;
     return fail('This browser cannot start WebGL2. Try a recent Chrome, Edge, Firefox or Safari.');
   }
   let ended: () => void = () => {};
@@ -146,7 +176,7 @@ async function main() {
   const mode = new URLSearchParams(location.search).get('audio');
   const nativeMedia = mode === 'native' || (mode !== 'web' &&
     (matchMedia('(pointer: coarse)').matches || /iPhone|iPad|iPod|Android/.test(navigator.userAgent)));
-  const audio = new StudioAudioEngine(inputs.mix, undefined, () => ended(), (f) => loader?.audio(f), nativeMedia);
+  const audio = new StudioAudioEngine(inputs.mix, undefined, () => ended(), (f) => loader?.audio(f), nativeMedia, 8000);
   void audio.ready.then(() => loader?.audio(1, true));
 
   // the options of the project (a remembered choice takes effect before the first scene loads) and the look of its subtitles
@@ -167,9 +197,12 @@ async function main() {
   // This scene brings its own lettering. Skip the studio's type library.
   await Promise.all([engine.init(undefined, (p) => loader?.engine(p), false, false), audio.ready]);
   if (engine.errors.length) console.error(engine.errors.join('\n\n'));
-  if (audio.loadError) console.error(audio.loadError);
+  if (audio.loadError) console.warn('Using media element audio', audio.loadError);
   const failed = engine.errors.filter((e) => DOWNLOAD.test(e));
-  if (audio.loadError && DOWNLOAD.test(String(audio.loadError))) failed.push(new URL(inputs.mix, location.href).href);
+  if (engine.errors.length && useClips() && recordedPlayer(startAt)) {
+    audio.dispose();
+    return;
+  }
   if (failed.length) return loadFailed(failed.flatMap((e) => failedUrls(e)));
   if(useClips() && engine.errors.length)return fail('A scene could not load. Reload to retry.');
   document.title = project.title;
@@ -197,6 +230,26 @@ async function main() {
     audio.seek(t);
     dirty = true;
   };
+  videoOnly.addEventListener('click', () => {
+    const url = new URL(videoOnly.href);
+    url.searchParams.set('t', t.toFixed(2));
+    videoOnly.href = url.href;
+  });
+  function audioError(error: unknown) {
+    console.error(error);
+    const url = new URL(location.href);
+    url.searchParams.set('audio', nativeMedia ? 'web' : 'native');
+    url.searchParams.set('t', t.toFixed(2));
+    const retry = document.createElement('a');
+    retry.href = url.href;
+    retry.textContent = 'Switch audio player';
+    const backup = document.createElement('a');
+    backup.href = './watch.html?t=' + t.toFixed(2);
+    backup.textContent = 'Play video only';
+    splashStatus.replaceChildren('Audio interrupted. Tap Play to retry. ', retry, ' · ', backup);
+    splash.hidden = false;
+  }
+  audio.onPlaybackError = audioError;
   const play = async () => {
     if (audio.playing) return;
     applyLoop();
@@ -205,15 +258,7 @@ async function main() {
     try {
       await audio.play();
     } catch (error) {
-      console.error(error);
-      splashStatus.textContent = 'Audio could not start. Tap Play again or try Web Audio.';
-      const link = document.createElement('a');
-      const url = new URL(location.href);
-      url.searchParams.set('audio', 'web');
-      link.href = url.href;
-      link.textContent = ' Switch to Web Audio';
-      splashStatus.append(link);
-      splash.hidden = false;
+      audioError(error);
     }
   };
   const toggle = () => {
@@ -514,20 +559,27 @@ async function main() {
   const timeNow = $('time-now'), sectionEl = $('section'), monFps = $('mon-fps'), monMs = $('mon-ms'), stat = $('stat');
   let lastDrawn = -1, shownPlaying: boolean | null = null, renderMs = 0, frameMs = 16.7, lastStats = 0;
   let revision=-1, nextDraw=0, lastPaint=0, cost=0;
-  const liveHD = useClips() && mobile() && SCALE === 1;
+  // Track outstanding work at every output scale, including desktop and
+  // 4K. The GPU can be behind even when submitting a frame took <1 ms.
+  const live = useClips();
   const gl = engine.renderer.getContext() as WebGL2RenderingContext;
   let fence: WebGLSync | null = null, submitted = 0, retryAt = 0;
   let visibleLayer: HTMLCanvasElement | null = null;
+  let errors = 0, retryDraw = 0;
+  let movie: HTMLVideoElement | undefined;
   function present(layer: HTMLCanvasElement | null) {
     if (visibleLayer === layer) return;
     visibleLayer?.remove();
     visibleLayer = layer;
     if (layer) {
-      // Keep click, seek and fullscreen handlers on the original canvas.
       layer.style.pointerEvents = 'none';
       layer.dataset.liveRecovery = '';
       canvas.after(layer);
     }
+  }
+  function clearFence() {
+    if (fence && !gl.isContextLost()) gl.deleteSync(fence);
+    fence = null;
   }
   canvas.addEventListener('webglcontextlost', event => {
     event.preventDefault();
@@ -536,23 +588,53 @@ async function main() {
   });
   canvas.addEventListener('webglcontextrestored', () => {
     fence = null;
-    retryAt = nextDraw = 0;
+    retryAt = nextDraw = retryDraw = 0;
     dirty = true;
   });
+  // Only if both renderers throw repeatedly. The movie never owns the
+  // audio clock. Keep trying live output at the current song position.
+  function syncBackup() {
+    if (!movie) {
+      present(null);
+      movie = document.createElement('video');
+      movie.muted = movie.playsInline = true;
+      movie.dataset.playbackBackup = '';
+      movie.style.cssText = 'position:absolute;inset:0;width:100%;height:100%;object-fit:contain;pointer-events:none';
+      movie.src = recording;
+      canvas.after(movie);
+    }
+    if (movie.error) return;
+    if (movie.readyState >= 1 && !movie.seeking &&
+        Math.abs(movie.currentTime - t) > (audio.playing ? .18 : .025)) movie.currentTime = t;
+    if (movie.playbackRate !== audio.playbackRate) movie.playbackRate = audio.playbackRate;
+    if (!audio.playing) movie.pause();
+    else if (movie.paused && !movie.dataset.blocked) {
+      const pending = movie;
+      void pending.play().catch(e => {
+        if (e.name === 'NotAllowedError') pending.dataset.blocked = 'true';
+      });
+    }
+  }
+  function stopBackup() {
+    if (!movie) return;
+    movie.pause();
+    movie.removeAttribute('src');
+    movie.load();
+    movie.remove();
+    movie = undefined;
+  }
   function drawFrame(now: number) {
-    let recovery = liveHD && (gl.isContextLost() || now < retryAt);
-    if (liveHD && !recovery && fence) {
-      // Never block the audio clock or queue uploads behind an unfinished frame.
+    let recovery = live && (gl.isContextLost() || now < retryAt);
+    if (live && !recovery && fence) {
       const state = gl.clientWaitSync(fence, 0, 0);
       if (state === gl.TIMEOUT_EXPIRED) {
         if (now - submitted < 350 && !visibleLayer) return false;
         recovery = true;
-      } else {
-        gl.deleteSync(fence);
-        fence = null;
-      }
+      } else clearFence();
     }
-    const layer = liveHD && (!blur || recovery) ? engine.liveLayer(t, recovery) : null;
+    // Single opaque layers can use the original post shader directly.
+    // Motion blur and overlapping scenes still need the full compositor.
+    const layer = live && (!blur || recovery) ? engine.liveLayer(t, recovery) : null;
     if (recovery && layer) {
       present(layer);
       return true;
@@ -561,7 +643,7 @@ async function main() {
       if (blur) engine.render(t, frameDt, true, blur, 0.5);
       else engine.render(t, 1 / 60);
     }
-    if (liveHD && !recovery) {
+    if (live && !recovery) {
       fence = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
       submitted = performance.now();
     }
@@ -571,7 +653,7 @@ async function main() {
   document.addEventListener('visibilitychange',()=>{
     if(!document.hidden){dirty=true;nextDraw=0;lastPaint=0}
   });
-  const tick = (now: number) => {
+  const update = (now: number) => {
     if (audio.playing) {
       t = audio.currentTime;
       // the film ends before the file does (the export cuts the audio there): stop on the last frame as the studio does
@@ -586,31 +668,39 @@ async function main() {
     const playing=audio.playing;
     const cap=t+.25>=stream.until ? 24 : 60;
     const fps=Math.min(cap,cost>50?15:cost>32?24:cost>19?30:60);
-    if (dirty || (visibleLayer && !gl.isContextLost() && now>=retryAt && !playing) || (playing ? now>=nextDraw-1 : t!==lastDrawn || (splash.hidden && revision!==stream.revision))) {
-      const t0=performance.now();
+    if (movie) syncBackup();
+    // A paused player does not need repeated UI/layout updates. Seek,
+    // subtitles and option changes mark the frame dirty.
+    if (!playing && shownPlaying === false && !dirty && !movie && !visibleLayer && !subTrack &&
+        t === lastDrawn && (revision === stream.revision || !splash.hidden)) return;
+    const redraw = dirty || (visibleLayer && !gl.isContextLost() && now >= retryAt && !playing)
+      || (playing ? now >= nextDraw - 1 : t !== lastDrawn || (splash.hidden && revision !== stream.revision));
+    if (redraw && now >= retryDraw) {
+      const t0 = performance.now();
       try {
-        if (!drawFrame(now)) {
-          requestAnimationFrame(tick);
-          return;
+        if (drawFrame(now)) {
+          stopBackup();
+          errors = 0;
+          const elapsed = performance.now() - t0;
+          cost = cost * .86 + elapsed * .14;
+          renderMs = renderMs * .9 + elapsed * .1;
+          if (playing && lastPaint) frameMs = frameMs * .9 + (now - lastPaint) * .1;
+          lastPaint = playing ? now : 0;
+          nextDraw = now + 1000 / fps;
+          revision = stream.revision;
+          lastDrawn = t;
+          dirty = false;
         }
       } catch (err) {
-        // A transient upload failure must not terminate the animation loop.
-        if (now >= retryAt) console.error('Frame failed', err);
+        if (!errors) console.error('Frame failed', err);
+        errors++;
         retryAt = now + 1000;
         dirty = true;
-        requestAnimationFrame(tick);
-        return;
+        if (errors >= 3) {
+          retryDraw = now + 500;
+          syncBackup();
+        }
       }
-      const elapsed=performance.now()-t0;
-      cost=cost*.86+elapsed*.14;
-      renderMs=renderMs*.9+elapsed*.1;
-      if(playing && lastPaint)frameMs=frameMs*.9+(now-lastPaint)*.1;
-      lastPaint=playing?now:0;
-      nextDraw=Math.max(now,nextDraw)+1000/fps;
-      if(nextDraw>now+1000/fps+1)nextDraw=now+1000/fps;
-      revision=stream.revision;
-      lastDrawn=t;
-      dirty=false;
     }
     if(!playing){nextDraw=0;lastPaint=0}
 
@@ -620,9 +710,11 @@ async function main() {
       btnPlay.classList.toggle('daw-on', shownPlaying);
       btnPlay.setAttribute('aria-label', shownPlaying ? 'Pause' : 'Play');
     }
-    timeNow.textContent = fmt(t);
+    const label = fmt(t);
+    if (timeNow.textContent !== label) timeNow.textContent = label;
     seek.setTime(t);
-    sectionEl.textContent = sections[sectionAt(t)]?.name ?? '\u2014';
+    const section = sections[sectionAt(t)]?.name ?? '—';
+    if (sectionEl.textContent !== section) sectionEl.textContent = section;
     drawSubs(t);
     if (now - lastStats > 500) {
       lastStats = now;
@@ -632,7 +724,11 @@ async function main() {
       // the group box title is not on the screen in fullscreen: the bar carries the same numbers
       stat.textContent = `${project.title} \u00b7 ${PW}\u00d7${PH} \u00b7 ${fps} \u00b7 ${ms}${audio.playbackRate !== 1 ? ` \u00b7 ${audio.playbackRate}\u00d7` : ''}`;
     }
+  };
+  const tick = (now: number) => {
+    // Transport and rendering failures must not stop the audio-driven loop.
     requestAnimationFrame(tick);
+    update(now);
   };
   requestAnimationFrame(tick);
 
@@ -653,6 +749,8 @@ async function main() {
 
 main().catch((e) => {
   console.error(e);
+  const params = new URLSearchParams(location.search);
+  if (params.get('project') === 'octamata' && recordedPlayer(Number(params.get('t')))) return;
   const error = String(e);
   if (DOWNLOAD.test(error)) loadFailed(failedUrls(error));
   else fail(`Could not load: ${String((e as Error)?.message ?? e)}`);

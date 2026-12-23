@@ -27,7 +27,17 @@ nav{margin-top:18px;font-size:15px}
 <script>
 const video = document.querySelector('video');
 const time = Number(new URLSearchParams(location.search).get('t'));
-if (time > 0 && Number.isFinite(time)) video.currentTime = time;
+if (time > 0 && Number.isFinite(time)) {
+  const resume = () => { video.currentTime = Math.min(time, video.duration || time); };
+  if (video.readyState) resume();
+  else video.addEventListener('loadedmetadata', resume, { once: true });
+}
+const live = document.querySelector('nav a');
+live.addEventListener('click', () => {
+  const url = new URL(live.href);
+  url.searchParams.set('t', video.currentTime.toFixed(2));
+  live.href = url.href;
+});
 function failed() { document.querySelector('[role=alert]').hidden = false; }
 video.addEventListener('error', failed);
 if (video.error) failed();

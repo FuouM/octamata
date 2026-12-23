@@ -132,7 +132,12 @@ export class Engine {
   }
 
   /** Packed RGB readback of the finished frame (readStart / readFinish). */
-  readonly readback: PackedReadback;
+  private exportBuffers?: PackedReadback;
+  get readback(): PackedReadback {
+    // The live player never reads back packed RGB. Only allocate the three
+    // pixel-pack buffers (9 bytes per output pixel) once an export needs them.
+    return this.exportBuffers ??= new PackedReadback(this.renderer, this.finalRT);
+  }
   readonly blit: FSPass;
   readonly xfade: FSPass;
   readonly accum: FSPass;
@@ -181,7 +186,6 @@ export class Engine {
     am.blendSrcAlpha = THREE.ZeroFactor; am.blendDstAlpha = THREE.OneFactor;
     this.tiles = new TileRefiner(this.renderer, this);
     for (const rt of [...this.rts, ...this.overRTs, this.mixRT, this.newRT, this.sumRT]) this.tiles.maskedRTs.set(rt, { margin: 0 });
-    this.readback = new PackedReadback(this.renderer, this.finalRT);
   }
 
   async init(
@@ -685,7 +689,7 @@ export class Engine {
     this.avgRT.dispose();
     this.tiles.dispose();
     this.finalRT.dispose();
-    this.readback.dispose();
+    this.exportBuffers?.dispose();
 
     this.blit.dispose();
     this.xfade.dispose();

@@ -43,14 +43,70 @@ function packets(data:Uint8Array) {
   return result;
 }
 
+// A few VP9 decoders resolve copyTo() but leave the tail of a packed
+// plane untouched. Never install those rows as image or opacity data.
+const marker = new Uint8Array([207, 19, 183, 27, 231, 34, 190, 45]);
+let useCanvasCopy = false;
+async function readPlanes(frame: VideoFrame, bytes: Uint8Array, layout?: PlaneLayout[]) {
+  if (useCanvasCopy) return null;
+  const tail = bytes.length - marker.length;
+  bytes.set(marker, tail);
+  const planes = await frame.copyTo(bytes, layout ? { layout } : {});
+  if (!marker.every((v, i) => bytes[tail + i] === v)) return planes;
+  useCanvasCopy = true;
+  return null;
+}
+
+// One scratch surface, never a second bank of full-resolution RGBA frames.
+let scratchFrame: CanvasRenderingContext2D | undefined;
+function readCanvas(frame: VideoFrame, w: number, h: number) {
+  const ctx = scratchFrame ??= surface(w, h);
+  if (ctx.canvas.width !== w) ctx.canvas.width = w;
+  if (ctx.canvas.height !== h) ctx.canvas.height = h;
+  ctx.globalCompositeOperation = 'copy';
+  ctx.drawImage(frame, 0, 0, w, h);
+  const rgba = ctx.getImageData(0, 0, w, h).data;
+  if (!rgba[3]) throw Error('Empty VP9 frame');
+  return rgba;
+}
+
+// Keep the same 4:2:0 dimensions even when the browser can only draw the
+// decoded frame. Convert canvas RGB back to the bank's limited-range BT.601.
+function packCanvas(frame: VideoFrame, bytes: Uint8Array, w: number, h: number) {
+  const rgb = readCanvas(frame, w, h);
+  const size = w * h;
+  for (let y = 0, uv = size; y < h; y += 2) {
+    for (let x = 0; x < w; x += 2, uv++) {
+      let r = 0, g = 0, b = 0;
+      for (let k = 0; k < 4; k++) {
+        const p = (y + (k >> 1)) * w + x + (k & 1);
+        const R = rgb[4*p]!, G = rgb[4*p+1]!, B = rgb[4*p+2]!;
+        bytes[p] = Math.round(16 + .256788*R + .504129*G + .097906*B);
+        r += R; g += G; b += B;
+      }
+      bytes[uv] = Math.round(128 + (-.148223*r - .290993*g + .439216*b) / 4);
+      bytes[uv + size/4] = Math.round(128 + (.439216*r - .367788*g - .071427*b) / 4);
+    }
+  }
+}
+
 type Paint=(frame:CanvasImageSource,i:number)=>void;
 // Keep the YUV planes on the CPU until the whole sheet is ready. This avoids
 // reading back a GPU canvas for every matte and keeps full-range opacity.
 async function unpack(frame:VideoFrame,out:ImageData,x:number,y:number,w:number,h:number,alpha:boolean){
   if(frame.format!=='I420')throw Error('Expected planar VP9');
   const width=frame.displayWidth,height=frame.displayHeight;
-  const bytes=new Uint8Array(frame.allocationSize());
-  const layout=await frame.copyTo(bytes);
+  const bytes=new Uint8Array(useCanvasCopy?0:frame.allocationSize());
+  const layout=await readPlanes(frame,bytes);
+  if(!layout){
+    const src=readCanvas(frame,w,h);
+    for(let row=0;row<h;row++){
+      const from=row*w*4, dest=((y+row)*out.width+x)*4;
+      if(!alpha)out.data.set(src.subarray(from,from+w*4),dest);
+      else for(let j=0;j<w*4;j+=4)out.data[dest+j+3]=src[from+j]!;
+    }
+    return;
+  }
   const Y=layout[0]!,U=layout[1]!,V=layout[2]!,rgba=out.data;
   for(let row=0;row<h;row++){
     const sy=height===h ? row : Math.min(height-2,Math.floor((row+.5)*height/h)&~1);
@@ -70,11 +126,30 @@ async function unpack(frame:VideoFrame,out:ImageData,x:number,y:number,w:number,
     }
   }
 }
+// Decoder flushes, frame copies and image decodes may hang without a rejection.
+// Bound each wait so the next source (or existing preview) remains usable.
+async function deadline<T>(task:Promise<T>,ms:number,label:string):Promise<T>{
+  let timer:number|undefined;
+  try{
+    return await Promise.race([task,new Promise<never>((_,reject)=>{
+      timer=window.setTimeout(()=>reject(Error('Timed out: '+label)),ms);
+    })]);
+  }finally{clearTimeout(timer)}
+}
+let decoderStalled=false;
 async function decode(list:Packet[],plane:'color'|'mask',paint:(v:VideoFrame,i:number)=>Promise<void>){
+  const held=new Set<VideoFrame>();
   const writes:Promise<void>[]=[];
   let count=0, error:unknown;
   const decoder=new VideoDecoder({
-    output(frame){writes.push(paint(frame,frame.timestamp).catch(e=>{error=e}));frame.close();count++},
+    output(frame){
+      held.add(frame);
+      writes.push(paint(frame,frame.timestamp).catch(e=>{error=e}).finally(()=>{
+        held.delete(frame);
+        frame.close();
+      }));
+      count++;
+    },
     error(e){error=e}
   });
   try{
@@ -88,10 +163,18 @@ async function decode(list:Packet[],plane:'color'|'mask',paint:(v:VideoFrame,i:n
       });
       if(error)throw error;
     }
-    await decoder.flush();await Promise.all(writes);
+    await deadline(decoder.flush(),10000,'VP9 flush');
+    await deadline(Promise.all(writes),5000,'VP9 copy');
     if(error)throw error;
     if(count!==list.length)throw Error('Incomplete VP9 decode');
-  }finally{if(decoder.state!=='closed')decoder.close()}
+  }catch(e){
+    // A hung decoder should not cost another timeout for every later clip.
+    if(/Decoder stalled|Timed out: VP9/.test(String(e)))decoderStalled=true;
+    throw e;
+  }finally{
+    if(decoder.state!=='closed')decoder.close();
+    for(const frame of held)frame.close();
+  }
 }
 
 // For browsers with native VP9 but no VideoDecoder, wrap the original
@@ -118,9 +201,14 @@ function track(list:Packet[],plane:'color'|'mask',clip:Clip){
 async function native(list:Packet[],plane:'color'|'mask',clip:Clip,paint:Paint){
   const video=document.createElement('video'),url=URL.createObjectURL(track(list,plane,clip));
   video.muted=true;video.playsInline=true;video.preload='auto';
+  // Detached videos can report readyState 4 and successful seeks in WebKit
+  // yet draw nothing. Keep the muted decoder attached only while extracting.
+  video.setAttribute('aria-hidden','true');
+  video.style.cssText='position:fixed;top:0;left:0;width:1px;height:1px;opacity:0;pointer-events:none';
+  document.body.append(video);
   function when(event:string,act:()=>void){
     return new Promise<void>((resolve,reject)=>{
-      const timer=setTimeout(failed,30000);
+      const timer=setTimeout(failed,10000);
       function clean(){clearTimeout(timer);video.removeEventListener(event,done);video.removeEventListener('error',failed)}
       function done(){clean();resolve()}
       function failed(){clean();reject(Error('Cannot decode '+clip.file))}
@@ -131,9 +219,18 @@ async function native(list:Packet[],plane:'color'|'mask',clip:Clip,paint:Paint){
     await when('loadedmetadata',()=>{video.src=url;video.load()});
     for(let i=0;i<list.length;i++){
       await when('seeked',()=>{video.currentTime=(i+.5)*.04});
+      // Both the luma mask and color tracks are opaque. Don't replace
+      // usable previews with empty canvases if the decoder failed silently.
+      if(i===0){
+        const probe=surface(1,1);
+        try{
+          probe.drawImage(video,0,0,1,1,0,0,1,1);
+          if(!probe.getImageData(0,0,1,1).data[3])throw Error('Blank decode '+clip.file);
+        }finally{probe.canvas.width=0}
+      }
       paint(video,i);
     }
-  }finally{video.removeAttribute('src');video.load();URL.revokeObjectURL(url)}
+  }finally{video.remove();video.removeAttribute('src');video.load();URL.revokeObjectURL(url)}
 }
 
 function surface(w:number,h:number){
@@ -145,10 +242,10 @@ function surface(w:number,h:number){
 async function atlas(clip:Clip,data:Uint8Array,cols?:number){
   const packetsIn=packets(data);
   if(packetsIn.length!==clip.frames||packetsIn.some(f=>!!f.mask!==clip.alpha))throw Error('Mismatched clip '+clip.file);
-  const codecs=typeof VideoDecoder!=='undefined' && !location.search.includes('decoder=native');
+  let codecs=!decoderStalled && typeof VideoDecoder!=='undefined' && !location.search.includes('decoder=native');
   if(clip.planar && codecs){
     try{return await videoBank(clip,packetsIn)}
-    catch(e){console.warn('Using canvas frame bank',clip.file,e)}
+    catch(e){codecs=false;console.warn('Using canvas frame bank',clip.file,e)}
   }
   // Limit the fallback to a single mobile-safe texture per take.
   const divisor=clip.planar ? Math.max(1,clip.width/(clip.frames>100?320:mobile()?608:768)) :
@@ -157,38 +254,44 @@ async function atlas(clip:Clip,data:Uint8Array,cols?:number){
   const w=Math.ceil(clip.width/divisor),h=Math.ceil(clip.height/divisor);
   const across=cols||Math.ceil(Math.sqrt(clip.frames*h/w));
   const target=surface(across*w,Math.ceil(clip.frames/across)*h);
-  const image=target.createImageData(target.canvas.width,target.canvas.height);
-  let direct=false;
+  // A native opaque frame draws straight into the atlas. Keep scratch
+  // RGBA storage off that path, especially for the larger HD takes.
+  let image:ImageData|undefined;
+  const buffer=()=>image??=target.createImageData(target.canvas.width,target.canvas.height);
   async function render(plane:'mask'|'color'){
     if(codecs){
       try{
-        await decode(packetsIn,plane,(v,i)=>unpack(v,image,i%across*w,Math.floor(i/across)*h,w,h,plane==='mask'));
+        const pixels=buffer();
+        await decode(packetsIn,plane,(v,i)=>unpack(v,pixels,i%across*w,Math.floor(i/across)*h,w,h,plane==='mask'));
         return;
       }catch(e){console.warn('VP9 fallback',clip.file,e)}
     }
+    if(!clip.alpha){
+      image=undefined;
+      await native(packetsIn,plane,clip,(v,i)=>target.drawImage(v,i%across*w,Math.floor(i/across)*h,w,h));
+      return;
+    }
+    const rgba=buffer();
     const scratch=surface(w,h);
     try{
       await native(packetsIn,plane,clip,(v,i)=>{
-        if(!clip.alpha){
-          target.drawImage(v,i%across*w,Math.floor(i/across)*h,w,h);
-          direct=true;
-          return;
-        }
         scratch.drawImage(v,0,0,w,h);
         const pixels=scratch.getImageData(0,0,w,h).data;
         for(let row=0;row<h;row++){
-          const dest=((Math.floor(i/across)*h+row)*image.width+i%across*w)*4;
+          const dest=((Math.floor(i/across)*h+row)*rgba.width+i%across*w)*4;
           const src=row*w*4;
-          if(plane==='color')image.data.set(pixels.subarray(src,src+w*4),dest);
-          else for(let j=0;j<w*4;j+=4)image.data[dest+j+3]=pixels[src+j]!;
+          if(plane==='color')rgba.data.set(pixels.subarray(src,src+w*4),dest);
+          else for(let j=0;j<w*4;j+=4)rgba.data[dest+j+3]=pixels[src+j]!;
         }
       });
     }finally{scratch.canvas.width=0}
   }
-  await render('color');
-  if(clip.alpha)await render('mask');
-  if(!direct)target.putImageData(image,0,0);
-  return {canvas:target.canvas,cols:across,w,h};
+  try{
+    await render('color');
+    if(clip.alpha)await render('mask');
+    if(image)target.putImageData(image,0,0);
+    return {canvas:target.canvas,cols:across,w,h};
+  }catch(e){target.canvas.width=0;throw e}
 }
 
 
@@ -201,7 +304,7 @@ async function videoBank(clip:Clip,packets:Packet[]):Promise<Atlas>{
   await decode(packets,'color',async (v,i)=>{
     if(v.format!=='I420'||v.displayWidth!==w||v.displayHeight!==h)throw Error('Unexpected VP9 format');
     const copy=new Uint8Array(w*h*3/2);
-    await v.copyTo(copy,{layout});
+    if(!await readPlanes(v,copy,layout))packCanvas(v,copy,w,h);
     frames[i]=copy;
   });
   const target=surface(w,h);
@@ -306,7 +409,7 @@ export function primeClips(){
     preview.fetchPriority='high';
     preview.src=new URL('live/hd/preview.webp',base()).href;
   }
-  if(!plan)plan=Promise.all([request('live/hd/index.json'),usePages()]).then(([data,pages])=>{
+  if(!plan)plan=Promise.all([request('live/hd/index.json'),deadline(usePages(),2000,'VP9 support').catch(()=>true)]).then(([data,pages])=>{
     grouped=pages;
     const index:Record<string,Clip>=JSON.parse(new TextDecoder().decode(data));
     const list=Object.entries(index).sort((a,b)=>a[1].at-b[1].at);
@@ -326,10 +429,10 @@ export async function loadClips(accept:(key:string,clip:Clip,atlas:Atlas)=>void)
   // All exposures have a drawable frame before Play, even after a seek.
   async function previews(){
     const img=preview!;
-    try{await img.decode()}
+    try{await deadline(img.decode(),12000,img.src)}
     catch{
       img.src=new URL('live/hd/preview.webp?retry=1',base()).href;
-      await img.decode();
+      await deadline(img.decode(),12000,img.src);
     }
     preview=undefined;
     for(const [key,clip] of entries){
@@ -344,8 +447,10 @@ export async function loadClips(accept:(key:string,clip:Clip,atlas:Atlas)=>void)
       accept(key,clip,{canvas:ctx.canvas,w,h,cols:1,getFrame});
     }
   }
+  let hasPreview=true;
   async function upgrade(i:number){
     const [key,clip]=entries[i]!;
+    if(decoderStalled)grouped=true;
     const path=source(clip);
     try{
       let sheet:Atlas;
@@ -364,6 +469,7 @@ export async function loadClips(accept:(key:string,clip:Clip,atlas:Atlas)=>void)
       data.clipBytes=String(bytes);
       stream.revision++;
     }catch(e){
+      if(!hasPreview)throw e;
       data.previewFallback='true';
       console.warn('Keeping preview for '+key,e);
     }finally{
@@ -376,9 +482,14 @@ export async function loadClips(accept:(key:string,clip:Clip,atlas:Atlas)=>void)
   if(status)status.textContent='Preparing playback';
   // Keep startup independent of any one WebM download. An already decoded
   // intro can replace its preview as soon as the sheet is installed.
-  await previews();
+  try{await previews()}
+  catch(e){
+    hasPreview=false;
+    preview=undefined;
+    console.warn('Loading original WebMs without preview',e);
+  }
   const intro=upgrade(0);
-  await Promise.race([intro,new Promise(resolve=>setTimeout(resolve,250))]);
+  if(hasPreview)await Promise.race([intro,new Promise(resolve=>setTimeout(resolve,250))]);
   data.openingFrames=String(count);
   async function ahead(){
     while(position<entries.length){
@@ -392,5 +503,9 @@ export async function loadClips(accept:(key:string,clip:Clip,atlas:Atlas)=>void)
   // one active so the hardware decoder is available on small phones.
   const jobs=[intro.then(ahead)];
   if(!grouped)jobs.push(ahead());
-  void Promise.all(jobs).then(()=>{data.clipsReady='true'});
+  const complete=Promise.all(jobs).then(()=>{
+    if(scratchFrame){scratchFrame.canvas.width=0;scratchFrame=undefined}
+    data.clipsReady='true';
+  });
+  if(!hasPreview)await complete;
 }

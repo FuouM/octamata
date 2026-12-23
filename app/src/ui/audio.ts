@@ -8,6 +8,20 @@ declare global {
     webkitAudioContext?: typeof AudioContext;
   }
 }
+// Decoding and AudioContext.resume() can remain pending even if the element
+// player works. The studio keeps its existing unbounded import of large mixes.
+async function bounded<T>(task: Promise<T>, ms: number): Promise<T> {
+  if (!ms) return task;
+  let timer: number | undefined;
+  try {
+    return await Promise.race([task, new Promise<never>((_, reject) => {
+      timer = window.setTimeout(() => reject(new Error('Web Audio timed out')), ms);
+    })]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 export class StudioAudioEngine {
   private ctx: AudioContext | null = null;
   private buffer: AudioBuffer | null = null;
@@ -26,11 +40,16 @@ export class StudioAudioEngine {
   private rate = 1.0;
   private loopRange: [number, number] | null = null;
   private isBufferReady = false;
-  private fallbackSeeking = false;
+  private playId = 0;
+  private mediaStarted = false;
+  private loading: AbortController | null = null;
+  private disposed = false;
+  /** Errors after native playback started. Initial play failures reject play(). */
+  onPlaybackError?: (error: unknown) => void;
 
   /** Resolves when the mix is decoded to a buffer (or Web Audio failed and the HTML5 element plays on). */
   readonly ready: Promise<void>;
-  /** Why the mix did not load into Web Audio (null: it loaded). A blocked download leaves the HTML5 element without the file too. */
+  /** A Web Audio failure is recoverable through the separate media element. */
   loadError: unknown = null;
 
   constructor(
@@ -39,50 +58,80 @@ export class StudioAudioEngine {
     public onEndedCb?: () => void,
     /** Download progress of the mix, 0..1. */
     private onLoad?: (fraction: number) => void,
-    private nativeMedia = false,
+    nativeMedia = false,
+    private webAudioTimeoutMs = 0,
   ) {
-    this.fallbackAudio = new Audio(url);
-    this.fallbackAudio.preload = 'auto';
-
-    this.fallbackAudio.addEventListener('seeked', () => {
-      this.fallbackSeeking = false;
-    });
-
-    this.fallbackAudio.addEventListener('ended', () => {
+    // Assign the URL only when native playback is needed. Assigning two URLs
+    // eagerly starts a competing media range request alongside the buffer fetch.
+    const media = this.fallbackAudio = new Audio();
+    media.addEventListener('ended', () => {
+      if (!this.isPlaying || this.isBufferReady) return;
       this.pause();
       this.currentT = 0;
       this.onEndedCb?.();
     });
-
+    media.addEventListener('error', () => {
+      if (!this.mediaStarted || !this.isPlaying || this.isBufferReady || !media.error) return;
+      this.pause();
+      this.onPlaybackError?.(media.error);
+    });
+    media.addEventListener('pause', () => {
+      // The OS can interrupt media playback without going through pause().
+      if (this.mediaStarted && media.paused && !media.ended && !media.error && !this.isBufferReady && this.isPlaying) this.pause();
+    });
+    if (nativeMedia) this.prepareMedia();
     this.ready = nativeMedia ? Promise.resolve() : this.initWebAudio();
   }
 
+  private prepareMedia() {
+    const media = this.fallbackAudio;
+    if (media.src && !media.error) return;
+    media.preload = 'auto';
+    media.src = this.url;
+  }
+
+  private useMedia(error: unknown) {
+    this.loadError = error;
+    this.isBufferReady = false;
+    this.buffer = null;
+    this.stopBufferSource();
+    this.ctx?.close().catch(() => {});
+    this.ctx = null;
+    this.master = this.gainNode = null;
+    if (!this.disposed) this.prepareMedia();
+  }
+
   private async initWebAudio() {
+    const controller = this.loading = new AbortController();
     try {
       const AudioCtx = window.AudioContext ?? window.webkitAudioContext;
-      if (!AudioCtx) return;
-      this.ctx = new AudioCtx();
-      this.master = this.ctx.createGain();
+      if (!AudioCtx) return this.prepareMedia();
+      const ctx = this.ctx = new AudioCtx();
+      this.master = ctx.createGain();
       this.master.gain.value = this.volume;
-      this.master.connect(this.ctx.destination);
-      this.gainNode = this.ctx.createGain();
+      this.master.connect(ctx.destination);
+      this.gainNode = ctx.createGain();
       this.gainNode.connect(this.master);
 
-      const res = await fetch(this.url);
-      if (!res.ok) throw new Error(`HTTP ${res.status} for ${new URL(this.url, location.href).href}`);
-      const arrayBuf = await this.download(res);
-      this.buffer = await this.ctx.decodeAudioData(arrayBuf);
+      const decode = async () => {
+        const res = await fetch(this.url, { signal: controller.signal });
+        if (!res.ok) throw new Error(`HTTP ${res.status} for ${new URL(this.url, location.href).href}`);
+        return ctx.decodeAudioData(await this.download(res));
+      };
+      const decoded = await bounded(decode(), this.webAudioTimeoutMs);
+      if (this.disposed) return;
+      this.buffer = decoded;
       this.isBufferReady = true;
-
-      // If playback started on HTMLAudio while buffer was decoding, promote seamlessly
-      if (this.isPlaying && this.fallbackAudio && !this.fallbackAudio.paused) {
+      if (this.isPlaying) {
         const cur = this.fallbackAudio.currentTime;
         this.fallbackAudio.pause();
         this.playAt(cur);
       }
     } catch (e) {
-      // Keep using fallbackAudio if Web Audio fails
-      this.loadError = e;
+      controller.abort();
+      if (!this.disposed) this.useMedia(e);
+    } finally {
+      this.loading = null;
     }
   }
 
@@ -124,10 +173,15 @@ export class StudioAudioEngine {
 
   get currentTime(): number {
     if (this.isBufferReady && this.ctx && this.isPlaying) {
+      if (!this.source) return this.currentT; // resume() is still pending
       const elapsed = this.ctx.currentTime - this.startTime;
       let t = this.startOffset + elapsed * this.rate;
       // Loop wrap-around
       if (this.loopRange && t >= this.loopRange[1]) {
+        if (this.source.loop) {
+          const [start, end] = this.loopRange;
+          return start + (t - start) % (end - start);
+        }
         this.seek(this.loopRange[0]);
         return this.loopRange[0];
       }
@@ -144,18 +198,9 @@ export class StudioAudioEngine {
       return t;
     }
 
-    // A seek before metadata loads may never emit seeked on mobile.
-    // Once the element advances, use its clock, including after a loop.
-    if (this.fallbackSeeking && this.fallbackAudio.seeking) {
-      return this.currentT;
-    }
-
-    if (!this.fallbackAudio.paused) {
-      this.fallbackSeeking = false;
-      return this.fallbackAudio.currentTime;
-    }
-
-    return this.currentT;
+    // currentTime already exposes the requested seek destination. Waiting
+    // for seeked can pin the picture if the seek was issued before metadata.
+    return this.fallbackAudio.paused ? this.currentT : this.fallbackAudio.currentTime;
   }
 
   get playbackRate(): number {
@@ -183,8 +228,21 @@ export class StudioAudioEngine {
   }
 
   setLoop(range: [number, number] | null) {
+    // A whole-song loop belongs to the audio clock, even if rendering stalls.
+    // Studio clip loops still seek at their selected boundaries.
+    if (this.source && this.ctx && this.isPlaying) {
+      this.startOffset = this.currentTime;
+      this.startTime = this.ctx.currentTime;
+    }
     this.loopRange = range;
-    if (this.nativeMedia) this.fallbackAudio.loop = !!range;
+    this.fallbackAudio.loop = !!range && range[0] === 0 && range[1] >= this.duration - .05;
+    if (this.source) this.configureLoop(this.source);
+  }
+
+  private configureLoop(source: AudioBufferSourceNode) {
+    const range = this.loopRange;
+    source.loop = !!range && range[0] === 0 && range[1] > 0 && range[1] >= this.duration - .05;
+    if (source.loop && range) source.loopEnd = range[1];
   }
 
   /** Master volume 0..1 (a muted player is volume 0). */
@@ -195,47 +253,56 @@ export class StudioAudioEngine {
     this.fallbackAudio.volume = this.volume;
   }
   async play() {
-    if (this.isPlaying) return;
+    if (this.isPlaying || this.disposed) return;
+    const token = ++this.playId;
     const dur = this.duration;
-    if (dur > 0 && this.currentT >= dur - 0.05) {
-      this.currentT = 0;
-    }
+    if (dur > 0 && this.currentT >= dur - 0.05) this.currentT = 0;
     this.isPlaying = true;
-
-    if (this.ctx && this.ctx.state === 'suspended') {
-      await this.ctx.resume().catch(() => {});
-    }
-
-    if (this.isBufferReady && this.buffer && this.ctx) {
-      this.playAt(this.currentT);
-    } else {
-      this.fallbackAudio.currentTime = this.currentT;
+    if (this.isBufferReady && this.ctx) {
       try {
-        await this.fallbackAudio.play();
+        if (this.ctx.state !== 'running') {
+          await bounded(this.ctx.resume(), this.webAudioTimeoutMs ? 2000 : 0);
+          if (token !== this.playId) return;
+        }
+        this.playAt(this.currentT);
+        return;
       } catch (err) {
-        if (!this.isPlaying || (err instanceof Error && err.name === 'AbortError')) return;
-        this.isPlaying = false;
-        if (this.nativeMedia) throw err;
+        if (token !== this.playId) return;
+        this.useMedia(err);
       }
+    }
+    try {
+      // Keep native play() in the original tap handler on mobile.
+      this.prepareMedia();
+      if (this.fallbackAudio.currentTime !== this.currentT) this.fallbackAudio.currentTime = this.currentT;
+      await this.fallbackAudio.play();
+      if (token === this.playId) this.mediaStarted = true;
+    } catch (err) {
+      if (token !== this.playId || this.isBufferReady) return;
+      this.isPlaying = false;
+      throw err;
     }
   }
 
   pause() {
     if (!this.isPlaying) return;
-    this.isPlaying = false;
-    if (this.isBufferReady && this.ctx) {
+    this.playId++;
+    this.mediaStarted = false;
+    if (this.source && this.ctx) {
       const elapsed = this.ctx.currentTime - this.startTime;
-      this.currentT = Math.min(this.duration || Infinity, this.startOffset + elapsed * this.rate);
+      const t = this.startOffset + elapsed * this.rate;
+      this.currentT = this.source.loop && this.loopRange ? t % this.loopRange[1] : Math.min(this.duration || Infinity, t);
       this.stopBufferSource();
-    } else {
+    } else if (!this.isBufferReady) {
       this.currentT = this.fallbackAudio.currentTime;
       this.fallbackAudio.pause();
     }
+    this.isPlaying = false;
   }
 
   toggle() {
     if (this.isPlaying) this.pause();
-    else this.play();
+    else void this.play().catch(error => console.error('Audio playback failed', error));
   }
 
   seek(targetT: number) {
@@ -243,18 +310,14 @@ export class StudioAudioEngine {
     this.currentT = Math.max(0, Math.min(dur - 0.001, targetT));
 
     if (this.isBufferReady && this.buffer && this.ctx) {
-      if (this.isPlaying) {
+      if (this.isPlaying && this.source) {
         // Zero-latency instant buffer jump with fast 3ms crossfade to prevent pops
         this.playAt(this.currentT);
       } else {
         this.startOffset = this.currentT;
       }
     } else {
-      this.fallbackSeeking = true;
-      this.fallbackAudio.currentTime = this.currentT;
-      if (this.isPlaying) {
-        this.fallbackAudio.play().catch(() => {});
-      }
+      if (this.fallbackAudio.src) this.fallbackAudio.currentTime = this.currentT;
     }
 
     this.onTimeUpdate?.(this.currentT);
@@ -286,6 +349,7 @@ export class StudioAudioEngine {
 
     this.source = this.ctx.createBufferSource();
     this.source.buffer = this.buffer;
+    this.configureLoop(this.source);
     this.source.playbackRate.setValueAtTime(this.rate, this.ctx.currentTime);
     this.source.connect(this.gainNode);
 
@@ -312,9 +376,12 @@ export class StudioAudioEngine {
   }
 
   dispose() {
+    this.disposed = true;
+    this.loading?.abort();
     this.pause();
     this.stopBufferSource();
-    this.fallbackAudio.src = '';
+    this.fallbackAudio.removeAttribute('src');
+    this.fallbackAudio.load();
     this.ctx?.close().catch(() => {});
   }
 }
