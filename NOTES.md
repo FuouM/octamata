@@ -5,6 +5,22 @@
 
 Follow [SETUP.md](SETUP.md) to reopen the edit in PVE. The [timeline](projects/octamata/video/video.json) contains one continuous clip. Each instrument has its own timing in the [score](projects/octamata/video/assets/score.json). The [performance code](projects/octamata/video/scenes/relay.ts) combines these parts into a single picture and controls the placement, movement and flips. The song, timings and source frames are included.
 
+## Following one gesture through the edit
+
+At 15.94 seconds, watch the rim of the stop sign. As Jack counts, the center window shrinks into the prop and follows the hand. The tracked corners come from [sign.json](projects/octamata/video/assets/sign.json). Each point is measured on a 1280 × 720 canvas. Scaling the entire composition by 1.5 puts the rim and the inset in the same place in the 1080p export. At 21.25 seconds the other windows disappear and the actual sign returns for the last bar.
+
+## Refreshing the footage
+
+The HD pass replaces eight takes from the supplied `Octagon1080p.mp4`. The first four cover the opening and dialogue. Kick and percussion supply short accents. Count and take cover the moving sign and the handoff at the end. Five other takes keep their existing source frames because their performances differ. Matching the first exposure of each take lets the score keep the original flips, rests and zooms.
+
+The [clip table](webm/clips/README.md) lists source offsets and desktop and phone dimensions. To regenerate the live assets, run `python webm/refresh.py path/to/Octagon1080p.mp4` from the repository root. The [manifest](webm/clips/live/hd/index.json) pairs each of the 424 exposures with a preview. The studio sheets are still available for editing.
+
+## Playback and the 60 fps master
+
+The [live player](https://mistermeangreen.github.io/octamata/?project=octamata&playback=live) can draw every cue from a small preview sheet while the WebMs arrive. If the renderer falls behind, it skips draws and uses the audio position for the next picture. A seek to 18 seconds is a useful test. The sign should follow the hand even on previews. As the sharper takes arrive, the player rebuilds the affected cutouts and halftone portraits. WebCodecs can decode two takes concurrently. Native VP9 decodes one grouped clip at a time to reduce memory pressure.
+
+The 1080p60 MP4 draws all 1,350 frames directly from the updated scene with the V3.8 stereo master. The [video-only WebM](https://mistermeangreen.github.io/octamata/watch.html) uses 720p60. Both run for 22.5 seconds. The separate [Shibamata Live session](pae/Shibamata_Live) supplies edit timing and has its own mix.
+
 ## The cut
 
 Listen for the snare on the last syllable of “octagon.” Jack turns on “gon” and breaks through the top of the frame against expanding red and cream octagons. Inside the moving sign the rings use one scale factor for both axes and clip to the rim. He holds that look until the answer. The conversation keeps Jack and Elmo on their original sides, including when the camera moves in for the last word. The first three sentences zoom in on Jack at the end. The last one holds the wide shot of Jack and Elmo. Track 19 keeps the picture going through the gaps in track 18 without firing a new accent.
