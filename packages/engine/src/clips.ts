@@ -3,7 +3,7 @@
 type Pages = {file:string;width:number;height:number;cols:number;rows:number};
 type Clip = {preview:[number,number,[number,number][]]; at:number; native?:Pages; mobile?:{file:string;width:number;height:number}; planar?:boolean; sized?:boolean; file:string; width:number; height:number; frames:number; alpha:boolean; sequence?:string[]; cells?:{cell:number}[]};
 type Packet = {color:Uint8Array; mask?:Uint8Array; ms:number};
-export type Atlas = {canvas:HTMLCanvasElement; getFrame?:(index:number)=>HTMLCanvasElement; bytes?:number; cols:number; w:number; h:number};
+export type Atlas = {canvas:HTMLCanvasElement; getFrame?:(index:number)=>HTMLCanvasElement|ImageBitmap; bytes?:number; cols:number; w:number; h:number};
 export const mobile = () => matchMedia('(pointer: coarse)').matches || /iPhone|iPad|iPod|Android/.test(navigator.userAgent);
 export const useClips = () => document.documentElement.hasAttribute('data-webm-clips') &&
   new URLSearchParams(location.search).get('clips') !== 'original';
@@ -301,12 +301,25 @@ async function videoBank(clip:Clip,packets:Packet[]):Promise<Atlas>{
   const {width:w,height:h}=clip;
   const frames:Uint8Array[]=[];
   const layout=[{offset:0,stride:w},{offset:w*h,stride:w/2},{offset:w*h*5/4,stride:w/2}];
+  const yuv=(i:number):VideoFrameBufferInit=>({format:'I420',codedWidth:w,codedHeight:h,timestamp:i,layout,
+    colorSpace:{matrix:'smpte170m',fullRange:false,primaries:'bt709',transfer:'bt709'}});
   await decode(packets,'color',async (v,i)=>{
     if(v.format!=='I420'||v.displayWidth!==w||v.displayHeight!==h)throw Error('Unexpected VP9 format');
     const copy=new Uint8Array(w*h*3/2);
     if(!await readPlanes(v,copy,layout))packCanvas(v,copy,w,h);
     frames[i]=copy;
   });
+  // The drum loops change their exposure on almost every frame. Hold a short
+  // take as finished pictures: nothing to convert, and nothing to upload again.
+  if(!mobile() && w*h*4*frames.length<=16*2**20){
+    try{
+      const ready=await Promise.all(frames.map(async (bytes,i)=>{
+        const v=new VideoFrame(bytes,yuv(i));
+        try{return await createImageBitmap(v)}finally{v.close()}
+      }));
+      return {canvas:surface(1,1).canvas,getFrame:i=>ready[i]!,cols:1,w,h,bytes:w*h*4*frames.length};
+    }catch(e){console.warn('Converting exposures when they show',clip.file,e)}
+  }
   const target=surface(w,h);
   let current=-1, software:ImageData|undefined;
   function getFrame(i:number){
@@ -314,8 +327,7 @@ async function videoBank(clip:Clip,packets:Packet[]):Promise<Atlas>{
     const bytes=frames[i]!;
     if(!software){
       try{
-        const v=new VideoFrame(bytes,{format:'I420',codedWidth:w,codedHeight:h,timestamp:i,layout,
-          colorSpace:{matrix:'smpte170m',fullRange:false,primaries:'bt709',transfer:'bt709'}});
+        const v=new VideoFrame(bytes,yuv(i));
         try{target.drawImage(v,0,0)}finally{v.close()}
         current=i;
         return target.canvas;
