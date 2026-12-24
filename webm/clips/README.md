@@ -2,7 +2,7 @@
 
 ## Live player
 
-The [live manifest](live/hd/index.json) maps each cue to its WebM and a frame in the [preview sheet](live/hd/preview.webp). Play can start with the previews. WebCodecs upgrades up to two clips at a time. The native decoder handles one at a time to limit memory use. Audio drives the clock while the player adapts its frame rate to rendering time. If a clip fails, the same cues continue to animate its preview.
+The [live manifest](live/hd/index.json) maps each cue to its WebM and a frame in the [preview sheet](live/hd/preview.webp). Play can start with the previews. WebCodecs upgrades up to two clips at a time. The native decoder handles one at a time to limit memory use. Audio drives the clock while the player adapts its frame rate to rendering time. If a clip fails, the same cues continue to animate its preview. A worker cuts Jack and Elmo out of their shots before the score reaches them ([cutouts.ts](../../projects/octamata/video/cutouts.ts)), with the code that the exports use. On a computer, takes of up to 16 MB of RGBA stay ready as finished pictures.
 
 Eight takes use the 1920×1080 Octagon source with the original sky and props. Frame numbers below are zero-based at 30000/1001 fps. The remaining five takes keep the original performance at the original clip size on WebCodecs browsers. Phones use smaller WebMs for the eight larger takes. The native VP9 fallback uses grouped frames.
 

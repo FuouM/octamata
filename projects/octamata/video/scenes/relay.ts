@@ -1,4 +1,4 @@
-import { loadClips, useClips, mobile } from '@pve/engine/clips';
+import { loadClips, useClips, mobile, stream } from '@pve/engine/clips';
 // Part 14. Draw live source windows against the 192 BPM REAPER selection.
 // Coordinates below follow the original 1280x720 plate, then scale to PVE's 1080p canvas.
 import type * as THREE from 'three';
@@ -6,136 +6,57 @@ import { Layer2D, W, H, SCALE } from '@pve/engine/gl';
 import { NO_FILM_POST } from '@pve/engine/post';
 import { Scene, perRenderer, type Frame, type PostOverrides } from '@pve/engine/scene';
 import { clamp, lerp, smoothstep } from '@pve/engine/util';
+import { Cutouts, inks, pageFor, type Cue as Cutout, type Sheet } from '../cutouts';
 
 type Ctx = CanvasRenderingContext2D;
-type Cue = { track:number; t:number; d:number; off:number; rate:number; pitch:number; frame:number; flip:boolean; sample:number; endFrame:number };
-type Hit = { c:Cue; age:number; src:number; i:number; on:boolean };
-type Sheet = { start:number; fps:number; step:number; head:number; n:number; w:number; h:number; cols:number; rows:number; count:number; pages:(HTMLCanvasElement|ImageBitmap)[]; getFrame?:(i:number)=>HTMLCanvasElement; dx?:number; dy?:number };
+type Note = { track:number; t:number; d:number; off:number; rate:number; pitch:number; frame:number; flip:boolean; sample:number; endFrame:number };
+type Hit = { c:Note; age:number; src:number; i:number; on:boolean };
 type Sign = { x:number; y:number; w:number; h:number; angle:number };
-// The printed faces are keyed from footage already in the project. The crop
-// coordinates refer to a 480 x 270 view of each shot, including its chin curve.
-const poses = [
-  {key:'word',frame:4,x:246,y:99,path:'M178 0 H315 V111 Q298 140 280 149 Q251 201 207 147 L179 121Z'},
-  {key:'intro',frame:15,x:222,y:83,path:'M149 0 H299 V132 L272 157 Q233 163 197 134 L175 138 L150 119Z'},
-  {key:'wide',frame:7,x:249,y:102,path:'M175 0 H319 V124 L289 160 Q256 195 211 166 L188 149Z'},
-  {key:'bass',frame:1,x:260,y:99,path:'M187 0 H332 V125 L301 160 Q268 208 213 161 L187 133Z'}
-];
-const inks = [
-  ['#081839','#10416c','#227e9e','#61cad3','#c3f6dc'],
-  ['#290e2c','#611438','#ad3350','#fc7358','#ffe194'],
-  ['#0b1232','#233973','#4369b7','#7bbdf1','#c1f7f4']
-];
-function pageFor(s:Sheet,i:number){
-  return s.getFrame?.(i) ?? s.pages[Math.floor(i/(s.cols*s.rows))]!;
-}
 function crop(c:Ctx,s:Sheet,page:CanvasImageSource,x:number,y:number,w:number,h:number,tx:number,ty:number,tw:number,th:number){
   const dx=s.dx??1,dy=s.dy??1;
   c.drawImage(page,x*dx,y*dy,w*dx,h*dy,tx,ty,tw,th);
 }
-function printFaces(book:Record<string,Sheet>) {
-  // Screen the highlights on a diagonal dot lattice. Bake once per renderer.
-  const profiles=poses.map(o=>{
-    const s=book[o.key]!, k=o.frame%(s.cols*s.rows);
-    const canvas=document.createElement('canvas');
-    canvas.width=352;canvas.height=392;
-    const a=canvas.getContext('2d',{willReadFrequently:true})!;
-    a.translate(176-2*o.x,196-2*o.y);a.scale(2,2);
-    a.clip(new Path2D(o.path));
-    crop(a,s,pageFor(s,o.frame),
-      (k%s.cols)*s.w,Math.floor(k/s.cols)*s.h,s.w,s.h,0,0,480,270);
-    const d=a.getImageData(0,0,352,392).data;
-    const levels=new Int8Array(352*392);
-    const opacity=new Uint8ClampedArray(352*392);
-    for(let k=0;k<levels.length;k++){
-      const u=4*k, r=d[u]!, g=d[u+1]!, b=d[u+2]!;
-      opacity[k]=d[u+3]!*clamp((r-b+18)/25,0,1);
-      if(!opacity[k])continue;
-      const x=k%352,y=Math.floor(k/352);
-      const dot=Math.cos((x+y)*.54)+Math.cos((x-y)*.54);
-      const v=r*.27+g*.58+b*.15+dot*12;
-      levels[k]=v<62?0:v<94?1:v<128?2:v<170?3:4;
-    }
-    canvas.width=0;
-    return {opacity,levels};
-  });
-  return inks.map(pal=>{
-    const rgb=pal.map(v=>parseInt(v.slice(1),16));
-    return profiles.map(({opacity,levels})=>{
-      const canvas=document.createElement('canvas');canvas.width=352;canvas.height=392;
-      const a=canvas.getContext('2d')!;
-      const target=a.createImageData(352,392);
-      const d=target.data;
-      for(let k=0;k<levels.length;k++){
-        const v=rgb[levels[k]!]!,u=4*k;
-        d[u]=v>>16; d[u+1]=(v>>8)&255; d[u+2]=v&255; d[u+3]=opacity[k]!;
-      }
-      a.putImageData(target,0,0);
-      const cut=document.createElement('canvas');cut.width=376;cut.height=416;
-      const b=cut.getContext('2d')!;
-      for(let j=0;j<12;j++) b.drawImage(canvas,12+5*Math.cos(j*Math.PI/6),12+5*Math.sin(j*Math.PI/6));
-      b.globalCompositeOperation='source-in';b.fillStyle=pal[3]!;b.fillRect(0,0,376,416);
-      b.globalCompositeOperation='source-over';b.drawImage(canvas,12,12);
-      canvas.width=0;
-      return cut;
-    });
-  });
+type Tracks = Record<number,Note[]>;
+function noteAt(tracks:Tracks,tr:number,t:number): Hit | null {
+  const notes=tracks[tr]!;
+  const frame=Math.round(t*60);
+  let i=notes.length-1;
+  while(i>=0 && notes[i]!.frame>frame)i--;
+  if(i<0)return null;
+  const c=notes[i]!,age=(frame-c.frame)/60;
+  return { c, age, src:c.off+c.rate*clamp(t-c.t,0,Math.max(0,c.d-.001)), i, on:frame<c.endFrame };
 }
-// One-time chroma cuts from the source cells. Preserve dark hair, mouth and
-// the whites of Elmo's eyes. Outlines are expanded from the actual alpha.
-type Piece = {image:HTMLCanvasElement; ratio:number};
-function makePiece(s:Sheet,i:number,key:string):Piece{
-  const red=key==='red', head=key==='word', scale=s.dx ? (head ? (mobile()?0.8:1.35) : 0.5) : 1;
-  const iw=Math.ceil((red?238:head?790:490)*scale);
-  const ih=Math.ceil((red?177:head?552:318)*scale);
-  const page=pageFor(s,i);
-  const k=i%(s.rows*s.cols);
-  const canvas=(w:number,h:number)=>{
-    const m=document.createElement('canvas');m.width=w;m.height=h;return m;
+const exposure = (s:Sheet,sec:number) => Math.floor(((sec-s.head)*s.fps-s.start)/s.step+1e-5);
+function leadAt(book:Record<string,Sheet>,tracks:Tracks,t:number){
+  const line=noteAt(tracks,18,t)!;
+  const hold=noteAt(tracks,19,t);
+  const sec=!line.on && hold?.on?hold.src:line.src;
+  const key=sec<12?'word':sec<30?'line':'reply';
+  // A muted fill never advances the orientation or retriggers an attack.
+  return {key,index:exposure(book[key]!,sec),p:line.on?snap(line,.070):0,
+    accent:line.i%27,flip:line.c.flip,age:line.age};
+}
+// The cut-outs that the song shows, read from the score: the chord voices, the
+// doubled voice, Elmo and the +1 voice, and the lead on a mirrored word.
+function cutoutsOf(book:Record<string,Sheet>,tracks:Tracks){
+  const found=new Map<string,Cutout>();
+  const add=(key:string,id:number,at:number)=>{
+    const i=clamp(id,0,book[key]!.n-1), name=key+'-'+i;
+    if(!found.has(name))found.set(name,{key,i,at});
   };
-  const matte=canvas(iw,ih),a=matte.getContext('2d',{willReadFrequently:true})!;
-  const sx=(k%s.cols)*s.w,sy=Math.floor(k/s.cols)*s.h;
-  const cw=red?238:head?790:s.w*.83, ch=red?177:head?552:s.h*.956;
-  crop(a,s,page,sx+(red?0:(s.w-cw)/2),sy+(red?s.h-ch:0),cw,ch,0,0,iw,ih);
-  const pixels=a.getImageData(0,0,iw,ih),d=pixels.data;
-  for(let y=0;y<ih;y++)for(let x=0;x<iw;x++){
-    const n=(y*iw+x)*4,r=d[n]!,g=d[n+1]!,b=d[n+2]!;
-    const sky=b-Math.max(.95*r,.92*g);
-    let op=clamp((r-b+22)/28,0,1)*clamp((50-sky)/24,0,1);
-    if(red){
-      op=clamp((r-b+22)/24,0,1)*clamp((45-sky)/28,0,1);
-      if(x>227*scale || x<30*scale)op=0;
+  for(let n=0;n<1275;n++){
+    const t=n/60;
+    for(const [key,...ids] of [['intro',14,15],['wide',16,17],['red',12,13]] as const)
+      for(const id of ids){
+        const h=noteAt(tracks,id,t);
+        if(h)add(key,exposure(book[key]!,h.src),t);
+      }
+    if(n>=75){
+      const lead=leadAt(book,tracks,t);
+      if(lead.key==='word' && lead.flip)add('word',lead.index,t);
     }
-    d[n+3]=Math.round(255*op);
-    if(op<.99)d[n+2]=Math.min(b,Math.max(r,g));
   }
-  // Keep the connected performer. In particular, the intro has a single
-  // fingertip at the bottom edge that should not hang in mid-air.
-  const q=new Int32Array(iw*ih),active=new Uint8Array(iw*ih);
-  let n=0;
-  const add=(i:number)=>{
-    if(active[i] || d[4*i+3]!<67)return;
-    q[n++]=i;active[i]=1;
-  };
-  add(Math.floor(iw*.52)+Math.floor(ih*.54)*iw);
-  for(let z=0;z<n;z++){
-    const i=q[z]!;
-    if(i>=iw)add(i-iw);
-    if(i<active.length-iw)add(i+iw);
-    if(i%iw>0)add(i-1);
-    if(i%iw<iw-1)add(i+1);
-  }
-  if(n>iw*ih*.08)for(let i=0;i<active.length;i++)if(!active[i])d[i*4+3]=0;
-  a.putImageData(pixels,0,0);
-  const output=canvas(iw+28*scale,ih+24*scale),o=output.getContext('2d')!;
-  const paint=canvas(output.width,output.height),b=paint.getContext('2d')!;
-  const r=(red?4:head?4.5:7)*scale;
-  for(let k=0;k<14;k++)b.drawImage(matte,14*scale+r*Math.cos(k*Math.PI/7),12*scale+r*Math.sin(k*Math.PI/7));
-  b.globalCompositeOperation='source-in';b.fillStyle='#12122b';b.fillRect(0,0,paint.width,paint.height);
-  o.drawImage(paint,4*scale,6*scale);b.fillStyle='#fff4d5';b.fillRect(0,0,paint.width,paint.height);
-  o.drawImage(paint,0,0);o.drawImage(matte,14*scale,12*scale);
-  matte.width=paint.width=0;
-  const ratio=output.width/output.height;
-  return {image:output,ratio};
+  return [...found.values()];
 }
 const plates = perRenderer(async ctx => {
   const json = async (name:string) => {
@@ -144,9 +65,8 @@ const plates = perRenderer(async ctx => {
     return res.json();
   };
   const [book,signs,{tracks,rise}]=await Promise.all([json('plates'),json('sign'),json('score')]) as
-    [Record<string,Sheet>, Sign[], {tracks:Record<number,Cue[]>;rise:[number,number][]}];
-  const cuts=new Map<string,Piece>();
-  let faces:ReturnType<typeof printFaces>|undefined;
+    [Record<string,Sheet>, Sign[], {tracks:Record<number,Note[]>;rise:[number,number][]}];
+  const cuts=new Cutouts(book,cutoutsOf(book,tracks),ctx.audio.duration,()=>{stream.revision++});
   if (useClips()) {
     await loadClips((name,clip,a)=>{
       const s=book[name]!;
@@ -157,15 +77,8 @@ const plates = perRenderer(async ctx => {
       // Native packs replace a single-frame preview with a tiled canvas.
       if(a.getFrame)s.getFrame=a.getFrame;
       else delete s.getFrame;
-      for(const [key,piece] of cuts)if(key.startsWith(name+'-')){
-        piece.image.width=0;
-        cuts.delete(key);
-      }
-      if(faces && poses.some(p=>p.key===name)){
-        for(const palette of faces)for(const image of palette)image.width=0;
-        faces=undefined;
-      }
       s.dx=a.w/s.w; s.dy=a.h/s.h;
+      cuts.renew(name);
     });
   } else for (const [name,s] of Object.entries(book)) {
     s.pages = await Promise.all(Array.from({length:s.count},async (_,k)=>{
@@ -175,7 +88,7 @@ const plates = perRenderer(async ctx => {
     }));
     await ctx.slice();
   }
-  return { book, tracks, signs, rise, cuts, get faces(){return faces??=printFaces(book)} };
+  return { book, tracks, signs, rise, cuts };
 });
 const beat = 60/192, bar = beat*4;
 const snap = (h:Hit, tau=.076) => Math.exp(-h.age/tau);
@@ -190,15 +103,7 @@ export default class Relay extends Scene {
   private layer = new Layer2D(W,H,Math.min(1,SCALE),{gpu:!(useClips() && mobile())});
   private assets!:Awaited<ReturnType<typeof plates>>;
   override async init(){this.assets = await plates(this.ctx);}
-  private note(tr:number,t:number): Hit | null {
-    const notes=this.assets.tracks[tr]!;
-    const frame=Math.round(t*60);
-    let i=notes.length-1;
-    while(i>=0 && notes[i]!.frame>frame)i--;
-    if(i<0)return null;
-    const c=notes[i]!,age=(frame-c.frame)/60;
-    return { c, age, src:c.off+c.rate*clamp(t-c.t,0,Math.max(0,c.d-.001)), i, on:frame<c.endFrame };
-  }
+  private note(tr:number,t:number){return noteAt(this.assets.tracks,tr,t);}
   // Crop from the exact selected exposure. Keep each crop within its cell.
   private show(c:Ctx,key:string,index:number,w:number,h:number,z=1,fx=.5,fy=.5,mirror=false) {
     const s=this.assets.book[key]!;
@@ -219,8 +124,7 @@ export default class Relay extends Scene {
     c.restore();
   }
   private idx(key:string,sec:number){
-    const s=this.assets.book[key]!;
-    return Math.floor(((sec-s.head)*s.fps-s.start)/s.step+1e-5);
+    return exposure(this.assets.book[key]!,sec);
   }
   // The box stays put while the selected image pivots in its own coordinates.
   // Fit the rotated footprint into one cell, even through the paired full turns.
@@ -242,7 +146,7 @@ export default class Relay extends Scene {
     const a=this.note(9,t), k=this.note(10,t), melody=this.note(18,t);
     const sn=a?snap(a,.11):0, kick=k?snap(k,.109):0;
     const which= q>=5 && q<9?1:q>=9 && q<13?2:0;
-    const pal=inks[which]!,head=this.assets.faces[which]!;
+    const pal=inks[which]!,head=this.assets.cuts.faces[which]!;
     const theta=.031*Math.sin(q*Math.PI/2);
     c.save();c.translate(640,360);
     c.fillStyle=pal[0]!;c.fillRect(-640,-360,1280,720);
@@ -302,15 +206,10 @@ export default class Relay extends Scene {
   }
   private paper(c:Ctx,key:string,id:number,x:number,y:number,h:number,angle:number,flip:boolean){
     const s=this.assets.book[key]!, i=clamp(id,0,s.n-1);
-    const name=key+'-'+i;
-    let shot=this.assets.cuts.get(name);
-    if(!shot){
-      shot=makePiece(s,i,key);
-      this.assets.cuts.set(name,shot);
-    }
+    const image=this.assets.cuts.piece(key,i), ratio=image.width/image.height;
     c.save();c.translate(x,y);c.rotate(angle);
     if(flip)c.scale(-1,1);
-    c.drawImage(shot.image,-shot.ratio*h/2,-h/2,h*shot.ratio,h);c.restore();
+    c.drawImage(image,-ratio*h/2,-h/2,h*ratio,h);c.restore();
   }
   private edge(c:Ctx,w:number,h:number,cut:number,col:string,pad=2.7){
     const rim=(d:number,x:number,y:number,color:string)=>{
@@ -432,15 +331,7 @@ export default class Relay extends Scene {
         712-h*.455-(a.c.pitch-1)*3-6*p,h,s*(.108+.182*waver),a.c.flip);
     }
   }
-  private lead(t:number){
-    const line=this.note(18,t)!;
-    const hold=this.note(19,t);
-    const sec=!line.on && hold?.on?hold.src:line.src;
-    const key=sec<12?'word':sec<30?'line':'reply';
-    // A muted fill never advances the orientation or retriggers an attack.
-    return {key,index:this.idx(key,sec),p:line.on?snap(line,.070):0,
-      accent:line.i%27,flip:line.c.flip,age:line.age};
-  }
+  private lead(t:number){return leadAt(this.assets.book,this.assets.tracks,t);}
   private burst(c:Ctx,w:number,h:number,age:number,sign=false){
     // A stack of red stop signs, advancing one ring during the held syllable.
     const phase=age/0.3125;
@@ -600,7 +491,7 @@ export default class Relay extends Scene {
         const w=d+pad;oct(c,w,w,w*.292893);c.fillStyle=col;c.fill();
       }
       const h=d*1.15;
-      c.drawImage(this.assets.faces[1]![0]!, -h*.452,-h*.5,h*.904,h);
+      c.drawImage(this.assets.cuts.faces[1]![0]!, -h*.452,-h*.5,h*.904,h);
       c.restore();return;
     }
     const hit=snap(a,.08),u=smoothstep(beat,beat*2,t);
@@ -629,6 +520,7 @@ export default class Relay extends Scene {
   override drawLayer(f:Frame){
     const t=Math.round(f.t*60)/60;
     const c=this.layer.ctx;
+    this.assets.cuts.now=t;
     this.layer.clear(ink);
     c.save();c.scale(W/1280,H/720);c.imageSmoothingQuality='low';
     const n=Math.round(t*60);
